@@ -277,7 +277,7 @@ do_push() {
     local tool_dir="$drive_chats/_sync-tool"
     if [ "$SCRIPT_DIR" != "$(abs_path "$tool_dir")" ]; then
         mkdir -p "$tool_dir"
-        for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.ps1 "$SCRIPT_DIR"/*.cmd; do
+        for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.ps1 "$SCRIPT_DIR"/*.cmd "$SCRIPT_DIR"/*.txt; do
             if [ -f "$f" ]; then cp "$f" "$tool_dir/"; fi
         done
     fi

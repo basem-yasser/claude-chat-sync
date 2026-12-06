@@ -11,6 +11,12 @@
 
 <p align="center"><b>Started a Claude Code chat on your desktop? Carry on with it on your laptop.</b></p>
 
+<p align="center">
+  <a href="https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip"><img alt="Download claude-chat-sync.zip" src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20%20Download-claude--chat--sync.zip-2dd4bf?style=for-the-badge"></a>
+  <br>
+  <sub>One download for Windows, macOS and Linux. Inside: the tool and a <code>HOW TO USE.txt</code>.</sub>
+</p>
+
 ---
 
 Claude Code keeps every chat on the computer where it happened, in `~/.claude/projects`. On your other computer those conversations simply aren't there.
@@ -44,7 +50,7 @@ Each push also puts a copy of the tool in `My Drive/claude-chats/_sync-tool`, so
 
 **You need:** Windows 10 or 11, Claude Code, and **[Google Drive for desktop](https://www.google.com/drive/download/)** signed in to the same Google account on both computers. During Drive's setup, skip the step that offers to sync folders from your computer: this tool doesn't need any.
 
-1. **Get the tool.** Click **Code → Download ZIP** above and extract it, or `git clone https://github.com/basem-yasser/claude-chat-sync.git`.
+1. **Get the tool.** Download **[claude-chat-sync.zip](https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip)** and extract it. If Windows later says "Windows protected your PC", click **More info → Run anyway**.
 2. **Push.** Double-click **`Push chats to Drive.cmd`**, pick the project, and type the numbers of the chats to share, like `1,3` or `2-4`. Wait until the Google Drive icon in the taskbar says everything is synced.
 3. **Pull on the other computer.** Open **`My Drive\claude-chats\_sync-tool`** in File Explorer (usually `G:\My Drive\...`) and double-click **`Pull chats from Drive.cmd`**. Pick the project; if that computer has no Claude Code chats for it yet, choose `0` and type the folder where the project lives there.
 4. **Open them.** In VS Code, press `Ctrl+Shift+P` and run **Developer: Reload Window**; the chats are in **Past Conversations**. In a terminal, `claude --resume` lists them.
@@ -66,11 +72,11 @@ mkdir -p ~/gdrive
 rclone mount gdrive: ~/gdrive --vfs-cache-mode writes --daemon
 ```
 
-Then:
+Then download the tool and run it:
 
 ```bash
-git clone https://github.com/basem-yasser/claude-chat-sync.git
-cd claude-chat-sync
+curl -fsSLO https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip
+unzip claude-chat-sync.zip && cd claude-chat-sync
 
 bash claude-chats-sync.sh push     # pick the project and the chats to share
 bash claude-chats-sync.sh pull     # on the other computer
@@ -178,7 +184,7 @@ Check that rclone is still mounted (`ls ~/gdrive`), and give it a minute: an rcl
 <details>
 <summary><b>Windows warns about the files when I open them</b></summary>
 
-Files downloaded from the internet are marked by Windows. Right-click each `.cmd` file → **Properties** → tick **Unblock** → **OK**.
+Windows marks files downloaded from the internet. If you see "Windows protected your PC", click **More info → Run anyway**. To stop the warnings for good, right-click the zip **before extracting** → **Properties** → tick **Unblock** → **OK**, then extract it again.
 </details>
 
 <details>

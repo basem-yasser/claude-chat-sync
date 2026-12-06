@@ -246,7 +246,7 @@ function Invoke-Push {
     $toolDir = Join-Path $driveChats '_sync-tool'
     if ($PSScriptRoot -and ((Resolve-Path $PSScriptRoot).Path -ne $toolDir)) {
         New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
-        Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh' } |
+        Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh', '.txt' } |
             Copy-Item -Destination $toolDir -Force
     }
 

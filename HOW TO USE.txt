@@ -1,0 +1,69 @@
+claude-chat-sync v1.0
+Move your Claude Code chats between computers with Google Drive.
+=================================================================
+
+BEFORE YOU START (on both computers)
+------------------------------------
+Install Google Drive for desktop and sign in with the SAME Google account:
+https://www.google.com/drive/download/
+During setup, skip the step that offers to sync folders from your computer.
+
+(Linux has no Google Drive app: see "LINUX" at the bottom.)
+
+
+WINDOWS
+-------
+On the computer that has the chats:
+  1. Double-click  "Push chats to Drive.cmd"
+  2. Type the number of your project and press Enter.
+  3. Type the numbers of the chats to share, like 1,3  and press Enter.
+  4. Wait until the Google Drive icon (bottom-right of the screen) says it is up to date.
+
+On the other computer:
+  1. Open  G:\My Drive\claude-chats\_sync-tool
+  2. Double-click  "Pull chats from Drive.cmd"
+  3. Type the number of your project and press Enter.
+     New to this computer? Type 0, then the folder where the project is on this computer.
+  4. In VS Code press Ctrl+Shift+P and run "Developer: Reload Window".
+     Your chats are now in Past Conversations.
+
+If Windows says "Windows protected your PC": click "More info", then "Run anyway".
+
+
+MAC
+---
+Open Terminal, type  cd  and a space, drag this folder into the Terminal window, press Enter. Then run:
+
+  bash claude-chats-sync.sh push     <- on the computer that has the chats
+  bash claude-chats-sync.sh pull     <- on the other computer
+
+Then run  claude --resume  in your project folder, or reload VS Code.
+
+
+LINUX
+-----
+Google Drive has no Linux app, so mount it with rclone (free, https://rclone.org/drive/):
+
+  rclone config                                   (once: add your Google Drive, name it gdrive)
+  mkdir -p ~/gdrive
+  rclone mount gdrive: ~/gdrive --vfs-cache-mode writes --daemon
+
+Then, in this folder:
+
+  bash claude-chats-sync.sh push     <- on the computer that has the chats
+  bash claude-chats-sync.sh pull     <- on the other computer
+
+
+ONE RULE
+--------
+Don't continue the same chat on two computers at the same time.
+Finish on one, push, wait for Drive, then pull on the other.
+
+
+PRIVACY
+-------
+Chats hold everything from a session, sometimes passwords or keys.
+They only go to YOUR OWN Google Drive. Never put them on GitHub.
+
+
+More help: https://github.com/basem-yasser/claude-chat-sync
