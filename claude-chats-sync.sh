@@ -218,7 +218,79 @@ parse_pick() {  # sets PICKED to the chosen numbers, without repeats
 
 # ---------- push ----------
 
+inside_project() {  # true when run from a project folder that has Claude Code chats
+    [ -n "$(find_project_dir "$(encode "$(pwd -P)")")" ]
+}
+
+local_chat_file() {  # the newest copy of a chat on this computer, in any project
+    ls -1t "$CLAUDE_PROJECTS"/*/"$1.jsonl" 2>/dev/null | head -n 1
+}
+
+update_shared_chats() {  # sends every chat already on Drive that was continued here; sets ANY_SHARED
+    # Shows only what changed: chats updated now, and chats to pull first. Up-to-date ones stay quiet.
+    local drive_chats="$1" pd df id lf st project line updated="" pull_first=""
+    local nl=$'\n'
+    ANY_SHARED=0
+    for pd in "$drive_chats"/*/; do
+        project=$(basename "$pd")
+        if [ "$project" = "_sync-tool" ] || [ ! -d "$pd" ]; then continue; fi
+        for df in $(list_chats "$pd"); do
+            ANY_SHARED=1
+            id="${df%.jsonl}"
+            lf=$(local_chat_file "$id")
+            if [ -z "$lf" ]; then continue; fi   # only on the other computer
+            st=$(sync_state "$lf" "$pd$df")
+            line=$(printf '  %-16s %s' "$project" "$(chat_title "$lf")")
+            case "$st" in
+                newer) copy_chat "$id" "$(dirname "$lf")" "${pd%/}"; updated="$updated$line$nl" ;;
+                older) pull_first="$pull_first$line$nl" ;;
+            esac
+        done
+    done
+    if [ "$ANY_SHARED" -eq 0 ]; then return; fi
+    echo
+    if [ -n "$updated" ]; then printf '%sUpdated on Drive:\n%s%s' "$C_GREEN" "$updated" "$C_OFF"
+    else echo "Nothing changed since your last push."; fi
+    if [ -n "$pull_first" ]; then
+        echo
+        printf '%sNewer on Drive - pull these first:\n%s%s' "$C_YELLOW" "$pull_first" "$C_OFF"
+    fi
+}
+
+copy_tool_to_drive() {  # keep a copy of this tool on Drive so the other computer can run it from there
+    local tool_dir="$1/_sync-tool" f
+    if [ "$SCRIPT_DIR" != "$(abs_path "$tool_dir")" ]; then
+        mkdir -p "$tool_dir"
+        for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.ps1 "$SCRIPT_DIR"/*.cmd "$SCRIPT_DIR"/*.txt; do
+            if [ -f "$f" ]; then cp "$f" "$tool_dir/"; fi
+        done
+    fi
+}
+
+push_done() {
+    echo
+    echo "Wait for your Drive to finish syncing before you pull on the other computer."
+}
+
 do_push() {
+    # Plain push: update every shared chat, then offer to share new ones.
+    if [ -z "$PROJECT" ] && [ "$PICK_SET" -eq 0 ] && ! inside_project; then
+        resolve_drive_root
+        update_shared_chats "$DRIVE_ROOT/claude-chats"
+        copy_tool_to_drive "$DRIVE_ROOT/claude-chats"
+        echo
+        if [ "$ANY_SHARED" -eq 1 ]; then
+            local ans
+            read -r -p "Share a new chat too? Type y, or press Enter to finish: " ans || ans=""
+            case "$ans" in y|Y|yes|YES|Yes) ;; *) push_done; return ;; esac
+        else
+            echo "${C_CYAN}No shared chats yet. Pick a project to share chats from.${C_OFF}"
+        fi
+    fi
+    do_push_project
+}
+
+do_push_project() {
     resolve_local_project
     resolve_drive_root
     local drive_chats="$DRIVE_ROOT/claude-chats"
@@ -273,14 +345,7 @@ do_push() {
         done
     fi
 
-    # Keep a copy of this tool on Drive so the other computer can run it from there.
-    local tool_dir="$drive_chats/_sync-tool"
-    if [ "$SCRIPT_DIR" != "$(abs_path "$tool_dir")" ]; then
-        mkdir -p "$tool_dir"
-        for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.ps1 "$SCRIPT_DIR"/*.cmd "$SCRIPT_DIR"/*.txt; do
-            if [ -f "$f" ]; then cp "$f" "$tool_dir/"; fi
-        done
-    fi
+    copy_tool_to_drive "$drive_chats"
 
     echo
     for i in "${added[@]}";   do echo "${C_GREEN}  Added:   $i${C_OFF}"; done
@@ -288,7 +353,7 @@ do_push() {
     if [ "${#added[@]}" -eq 0 ] && [ "${#updated[@]}" -eq 0 ]; then echo "  Nothing new to send."; fi
     echo
     echo "Drive folder: $drive_dir"
-    echo "Wait for your Drive to finish syncing before you pull on the other computer."
+    push_done
 }
 
 # ---------- pull ----------

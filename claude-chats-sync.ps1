@@ -190,7 +190,90 @@ function Format-Size([long]$Bytes) {
 
 # ---------- push ----------
 
+function Test-InsideProject {
+    # True when run from a project folder that has Claude Code chats.
+    $hereName = ConvertTo-ClaudeFolderName (Get-Location).Path
+    return [bool](Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq $hereName })
+}
+
+function Get-LocalChatIndex {
+    # chat id -> chat file, across every project on this computer (the newest copy if one is in two places)
+    $index = @{}
+    foreach ($d in (Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue)) {
+        foreach ($f in (Get-ChildItem -LiteralPath $d.FullName -Filter *.jsonl -File -ErrorAction SilentlyContinue)) {
+            $old = $index[$f.BaseName]
+            if (-not $old -or $f.LastWriteTimeUtc -gt $old.LastWriteTimeUtc) { $index[$f.BaseName] = $f }
+        }
+    }
+    return $index
+}
+
+function Update-SharedChats([string]$DriveChats) {
+    # Sends every chat already on Drive that was continued on this computer. Returns $false if nothing is shared yet.
+    $driveFiles = @(Get-ChildItem -LiteralPath $DriveChats -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne '_sync-tool' } | Sort-Object Name |
+        ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Filter *.jsonl -File | Sort-Object LastWriteTime -Descending })
+    if ($driveFiles.Count -eq 0) { return $false }
+
+    # Show only what changed: chats updated now, and chats to pull first. Up-to-date ones stay quiet.
+    $index = Get-LocalChatIndex
+    $updated = @(); $pullFirst = @()
+    foreach ($df in $driveFiles) {
+        $lf = $index[$df.BaseName]
+        if (-not $lf) { continue }   # only on the other computer
+        $state = Get-SyncState $lf.FullName $df.FullName
+        $line = '  {0,-16} {1}' -f (Split-Path -Leaf $df.DirectoryName), (Get-ChatInfo $lf.FullName).Title
+        if ($state -eq 'newer') { Copy-Chat $df.BaseName $lf.DirectoryName $df.DirectoryName; $updated += $line }
+        elseif ($state -eq 'older') { $pullFirst += $line }
+    }
+    Write-Host ''
+    if ($updated) {
+        Write-Host 'Updated on Drive:' -ForegroundColor Green
+        $updated | ForEach-Object { Write-Host $_ -ForegroundColor Green }
+    } else {
+        Write-Host 'Nothing changed since your last push.'
+    }
+    if ($pullFirst) {
+        Write-Host ''
+        Write-Host 'Newer on Drive - pull these first:' -ForegroundColor Yellow
+        $pullFirst | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
+    }
+    return $true
+}
+
+function Copy-ToolToDrive([string]$DriveChats) {
+    # Keep a copy of this tool on Drive so the other computer can run it from there.
+    $toolDir = Join-Path $DriveChats '_sync-tool'
+    if ($PSScriptRoot -and ((Resolve-Path $PSScriptRoot).Path -ne $toolDir)) {
+        New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+        Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh', '.txt' } |
+            Copy-Item -Destination $toolDir -Force
+    }
+}
+
+function Write-PushDone {
+    Write-Host ''
+    Write-Host 'Wait for the Google Drive icon to say it is up to date before you pull on the other computer.'
+}
+
 function Invoke-Push {
+    # Plain push (double-click): update every shared chat, then offer to share new ones.
+    if (-not $Project -and -not $Pick -and -not (Test-InsideProject)) {
+        $driveChats = Join-Path (Resolve-DriveRoot) 'claude-chats'
+        $anyShared = Update-SharedChats $driveChats
+        Copy-ToolToDrive $driveChats
+        Write-Host ''
+        if ($anyShared) {
+            $ans = (Read-Host 'Share a new chat too? Type y, or press Enter to finish').Trim()
+            if ($ans -notmatch '^(y|yes)$') { Write-PushDone; return }
+        } else {
+            Write-Host 'No shared chats yet. Pick a project to share chats from.' -ForegroundColor Cyan
+        }
+    }
+    Invoke-PushProject
+}
+
+function Invoke-PushProject {
     $local = Resolve-LocalProject
     $root = Resolve-DriveRoot
     $driveChats = Join-Path $root 'claude-chats'
@@ -242,13 +325,7 @@ function Invoke-Push {
         }
     }
 
-    # Keep a copy of this tool on Drive so the other laptop can run it from there.
-    $toolDir = Join-Path $driveChats '_sync-tool'
-    if ($PSScriptRoot -and ((Resolve-Path $PSScriptRoot).Path -ne $toolDir)) {
-        New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
-        Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh', '.txt' } |
-            Copy-Item -Destination $toolDir -Force
-    }
+    Copy-ToolToDrive $driveChats
 
     Write-Host ''
     foreach ($r in $added)   { Write-Host "  Added:   $($r.Title)" -ForegroundColor Green }
@@ -256,7 +333,7 @@ function Invoke-Push {
     if (-not $added -and -not $updated) { Write-Host '  Nothing new to send.' }
     Write-Host ''
     Write-Host "Drive folder: $driveDir"
-    Write-Host 'Wait for the Google Drive icon to say it is up to date before you pull on the other laptop.'
+    Write-PushDone
 }
 
 # ---------- pull ----------

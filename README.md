@@ -51,7 +51,7 @@ Each push also puts a copy of the tool in `My Drive/claude-chats/_sync-tool`, so
 **You need:** Windows 10 or 11, Claude Code, and **[Google Drive for desktop](https://www.google.com/drive/download/)** signed in to the same Google account on both computers. During Drive's setup, skip the step that offers to sync folders from your computer: this tool doesn't need any.
 
 1. **Get the tool.** Download **[claude-chat-sync.zip](https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip)** and extract it. If Windows later says "Windows protected your PC", click **More info → Run anyway**.
-2. **Push.** Double-click **`Push chats to Drive.cmd`**, pick the project, and type the numbers of the chats to share, like `1,3` or `2-4`. Wait until the Google Drive icon in the taskbar says everything is synced.
+2. **Push.** Double-click **`Push chats to Drive.cmd`**. The first time, pick the project and type the numbers of the chats to share, like `1,3` or `2-4`. After that, Push updates every chat you've shared and shows which ones changed; press **Enter** to finish, or type **y** to share a new chat. Wait until the Google Drive icon in the taskbar says everything is synced.
 3. **Pull on the other computer.** Open **`My Drive\claude-chats\_sync-tool`** in File Explorer (usually `G:\My Drive\...`) and double-click **`Pull chats from Drive.cmd`**. Pick the project; if that computer has no Claude Code chats for it yet, choose `0` and type the folder where the project lives there.
 4. **Open them.** In VS Code, press `Ctrl+Shift+P` and run **Developer: Reload Window**; the chats are in **Past Conversations**. In a terminal, `claude --resume` lists them.
 
@@ -78,7 +78,7 @@ Then download the tool and run it:
 curl -fsSLO https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip
 unzip claude-chat-sync.zip && cd claude-chat-sync
 
-bash claude-chats-sync.sh push     # pick the project and the chats to share
+bash claude-chats-sync.sh push     # updates shared chats; type y to share a new one
 bash claude-chats-sync.sh pull     # on the other computer
 ```
 
@@ -88,9 +88,9 @@ On the other computer you can also run it straight from Drive: `bash ~/gdrive/cl
 
 | You want to | Do this |
 |---|---|
-| Share another chat | Push and type its number |
-| Get the latest of a shared chat | Pull on the computer you're moving to |
-| Send back what you did on the other computer | Push there: shared chats it changed are updated automatically |
+| Send what you did today | Push. Every shared chat you continued is updated, no questions asked |
+| Share another chat | Push, type **y**, then pick the project and the chat |
+| Get the latest on the other computer | Pull there |
 
 > [!IMPORTANT]
 > **Don't continue the same chat on two computers at the same time.** Finish on one, push, let Drive sync, then pull on the other. Two copies that both grew can't be merged, so the tool keeps each computer's newer copy and tells you.
@@ -112,7 +112,7 @@ The double-click files and the menus run the same scripts, which you can also ca
 
 ```powershell
 # Windows (PowerShell)
-.\claude-chats-sync.ps1 push                                # menus, like double-clicking
+.\claude-chats-sync.ps1 push                                # like double-clicking
 .\claude-chats-sync.ps1 pull -Project C:\code\my-app        # skip the project menu
 .\claude-chats-sync.ps1 push -Project . -Pick "1,3"         # no questions at all
 .\claude-chats-sync.ps1 push -DriveRoot "$env:USERPROFILE\Dropbox"   # use Dropbox instead
@@ -129,7 +129,7 @@ bash claude-chats-sync.sh push --drive ~/Dropbox
 | Windows | Linux / macOS | What it does |
 |---|---|---|
 | `push` / `pull` | `push` / `pull` | Send chats to Drive, or bring them from Drive. Asked for if left out. |
-| `-Project` | `--project` | The project's code folder. If left out, the current folder is used when Claude Code has chats for it; otherwise you get a menu. |
+| `-Project` | `--project` | Work on this project's chats only. If left out, the current folder is used when Claude Code has chats for it; otherwise push updates all your shared chats and pull shows a menu. |
 | `-DriveRoot` | `--drive` | The synced folder to use. Found on its own where possible, and remembered in `~/.claude/chat-sync-drive.txt`. |
 | `-Pick` | `--pick` | Push only: chat numbers to add, like `1,3` or `2-4`, or `none`. |
 
