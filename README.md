@@ -40,7 +40,7 @@ flowchart LR
 
 Every Claude Code chat is one `.jsonl` file. **Push** copies the ones you pick to `My Drive/claude-chats/<project>/`, and your Drive uploads them. **Pull** copies them into the same project on the other computer.
 
-Each push also puts a copy of the tool in `My Drive/claude-chats/_sync-tool`, so your other computer can run it straight from Drive.
+Keep the tool itself **in your Drive** (extract the zip into `My Drive`), and both computers run the same copy with nothing more to set up. If you keep it somewhere else, each push puts a copy in `My Drive/claude-chats/_sync-tool` for your other computer.
 
 <p align="center">
   <img src="assets/demo.svg" alt="A push on Windows: pick the project, see its chats, type 1,4; two chats are added and one already on Drive is updated" width="820">
@@ -50,9 +50,9 @@ Each push also puts a copy of the tool in `My Drive/claude-chats/_sync-tool`, so
 
 **You need:** Windows 10 or 11, Claude Code, and **[Google Drive for desktop](https://www.google.com/drive/download/)** signed in to the same Google account on both computers. During Drive's setup, skip the step that offers to sync folders from your computer: this tool doesn't need any.
 
-1. **Get the tool.** Download **[claude-chat-sync.zip](https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip)** and extract it. If Windows later says "Windows protected your PC", click **More info → Run anyway**.
-2. **Push.** Double-click **`Push chats to Drive.cmd`**. The first time, pick the project and type the numbers of the chats to share, like `1,3` or `2-4`. After that, Push updates every chat you've shared and shows which ones changed; press **Enter** to finish, or type **y** to share a new chat. Wait until the Google Drive icon in the taskbar says everything is synced.
-3. **Pull on the other computer.** Open **`My Drive\claude-chats\_sync-tool`** in File Explorer (usually `G:\My Drive\...`) and double-click **`Pull chats from Drive.cmd`**. Pick the project; if that computer has no Claude Code chats for it yet, choose `0` and type the folder where the project lives there.
+1. **Get the tool, into your Drive.** Download **[claude-chat-sync.zip](https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip)**, right-click it → **Extract All…** → **Browse** → choose **`G:\My Drive`** → **Extract**. You now have `G:\My Drive\claude-chat-sync`, and Google Drive puts it on your other computer too. If Windows later says "Windows protected your PC", click **More info → Run anyway**.
+2. **Push.** Open `G:\My Drive\claude-chat-sync` and double-click **`Push chats to Drive.cmd`**. The first time, pick the project and type the numbers of the chats to share, like `1,3` or `2-4`. After that, Push updates every chat you've shared and shows which ones changed; press **Enter** to finish, or type **y** to share a new chat. Wait until the Google Drive icon in the taskbar says everything is synced.
+3. **Pull on the other computer.** Open **`G:\My Drive\claude-chat-sync`** there and double-click **`Pull chats from Drive.cmd`**. Pick the project; if that computer has no Claude Code chats for it yet, choose `0` and type the folder where the project lives there.
 4. **Open them.** In VS Code, press `Ctrl+Shift+P` and run **Developer: Reload Window**; the chats are in **Past Conversations**. In a terminal, `claude --resume` lists them.
 
 ## Quick start: Linux and macOS
@@ -72,17 +72,17 @@ mkdir -p ~/gdrive
 rclone mount gdrive: ~/gdrive --vfs-cache-mode writes --daemon
 ```
 
-Then download the tool and run it:
+Then put the tool into your Drive and run it from there. On a Mac, double-click the zip and drag the `claude-chat-sync` folder into **Google Drive → My Drive** in the Finder sidebar. On Linux:
 
 ```bash
 curl -fsSLO https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip
-unzip claude-chat-sync.zip && cd claude-chat-sync
+unzip claude-chat-sync.zip -d ~/gdrive && cd ~/gdrive/claude-chat-sync
 
 bash claude-chats-sync.sh push     # updates shared chats; type y to share a new one
 bash claude-chats-sync.sh pull     # on the other computer
 ```
 
-On the other computer you can also run it straight from Drive: `bash ~/gdrive/claude-chats/_sync-tool/claude-chats-sync.sh pull`. Then run `claude --resume` in the project folder, or reload VS Code, to see the chats.
+Then run `claude --resume` in the project folder, or reload VS Code, to see the chats.
 
 ## Everyday use
 

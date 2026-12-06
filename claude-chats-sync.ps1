@@ -243,12 +243,15 @@ function Update-SharedChats([string]$DriveChats) {
 
 function Copy-ToolToDrive([string]$DriveChats) {
     # Keep a copy of this tool on Drive so the other computer can run it from there.
+    # Not needed when it already runs from inside the Drive (e.g. My Drive\claude-chat-sync).
+    if (-not $PSScriptRoot) { return }
+    $here = (Resolve-Path $PSScriptRoot).Path.TrimEnd('\') + '\'
+    $driveRoot = (Split-Path $DriveChats -Parent).TrimEnd('\') + '\'
+    if ($here.StartsWith($driveRoot, [StringComparison]::OrdinalIgnoreCase)) { return }
     $toolDir = Join-Path $DriveChats '_sync-tool'
-    if ($PSScriptRoot -and ((Resolve-Path $PSScriptRoot).Path -ne $toolDir)) {
-        New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
-        Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh', '.txt' } |
-            Copy-Item -Destination $toolDir -Force
-    }
+    New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+    Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh', '.txt' } |
+        Copy-Item -Destination $toolDir -Force
 }
 
 function Write-PushDone {

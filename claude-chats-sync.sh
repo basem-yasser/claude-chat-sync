@@ -258,8 +258,11 @@ update_shared_chats() {  # sends every chat already on Drive that was continued 
 }
 
 copy_tool_to_drive() {  # keep a copy of this tool on Drive so the other computer can run it from there
-    local tool_dir="$1/_sync-tool" f
-    if [ "$SCRIPT_DIR" != "$(abs_path "$tool_dir")" ]; then
+    local tool_dir="$1/_sync-tool" f drive_root
+    # Not needed when it already runs from inside the Drive (e.g. My Drive/claude-chat-sync).
+    drive_root=$(abs_path "$(dirname "$1")")
+    case "$(lower "$SCRIPT_DIR/")" in "$(lower "${drive_root%/}/")"*) return ;; esac
+    if [ -d "$SCRIPT_DIR" ]; then
         mkdir -p "$tool_dir"
         for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.ps1 "$SCRIPT_DIR"/*.cmd "$SCRIPT_DIR"/*.txt; do
             if [ -f "$f" ]; then cp "$f" "$tool_dir/"; fi
