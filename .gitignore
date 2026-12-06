@@ -1,0 +1,4 @@
+# Never commit Claude Code chats: they hold everything from a session, secrets included.
+*.jsonl
+claude-chats/
+chat-sync-drive.txt

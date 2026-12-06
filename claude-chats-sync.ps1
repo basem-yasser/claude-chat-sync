@@ -1,0 +1,293 @@
+<#
+  claude-chat-sync: move Claude Code chats between Windows PCs through Google Drive.
+  https://github.com/basem-yasser/claude-chat-sync  (MIT licence; unofficial, not made by Anthropic)
+
+  push : pick chats on this PC and copy them to Google Drive.
+         Chats already on Drive are updated automatically if you continued them here.
+  pull : copy the chats on Google Drive onto this laptop (new ones, and newer copies).
+
+  Drive layout:  <My Drive>\claude-chats\<project name>\<chat id>.jsonl
+  The sync tool itself is also copied to  <My Drive>\claude-chats\_sync-tool  on every push,
+  so the other laptop can run "pull" straight from Google Drive.
+
+  Usage:  claude-chats-sync.ps1 push|pull [-Project <project folder>] [-DriveRoot <My Drive folder>]
+#>
+param(
+    [Parameter(Position = 0)][string]$Action,
+    [string]$Project,      # the code folder, e.g. C:\code\my-app
+    [string]$DriveRoot,    # the Google Drive "My Drive" folder (any synced folder works: OneDrive, Dropbox...)
+    [string]$Pick          # push only: chat numbers to add, e.g. "1,3" or "2-4"; "none" to add nothing
+)
+
+$ErrorActionPreference = 'Stop'
+$ClaudeProjects = Join-Path $env:USERPROFILE '.claude\projects'
+$ConfigFile     = Join-Path $env:USERPROFILE '.claude\chat-sync-drive.txt'
+
+# ---------- helpers ----------
+
+function ConvertTo-ClaudeFolderName([string]$Path) {
+    # Claude Code names a project's chat folder after its path: every non letter/digit becomes '-'
+    return ($Path.TrimEnd('\', '/')) -replace '[^A-Za-z0-9]', '-'
+}
+
+function Get-ChatInfo([string]$Path) {
+    $cwd = $null; $text = $null
+    foreach ($line in (Get-Content -LiteralPath $Path -TotalCount 300 -Encoding UTF8)) {
+        if (-not $line) { continue }
+        try { $o = $line | ConvertFrom-Json } catch { continue }
+        if (-not $cwd -and $o.cwd) { $cwd = [string]$o.cwd }
+        if (-not $text -and $o.type -eq 'user' -and $o.message) {
+            $c = $o.message.content
+            if ($c -is [string]) { $t = $c }
+            else { $t = ($c | Where-Object { $_.type -eq 'text' -and $_.text -notmatch '^\s*<' } | Select-Object -First 1).text }
+            if ($t -and $t -notmatch '^\s*<') { $text = $t }
+        }
+        if ($cwd -and $text) { break }
+    }
+    if ($text) { $text = ($text -replace '\s+', ' ').Trim() } else { $text = '(no message)' }
+    if ($text.Length -gt 60) { $text = $text.Substring(0, 57) + '...' }
+    return [pscustomobject]@{ Cwd = $cwd; Title = $text }
+}
+
+function Get-ProjectPathFromChats([string]$Dir) {
+    $f = Get-ChildItem -LiteralPath $Dir -Filter *.jsonl -File -ErrorAction SilentlyContinue |
+         Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($f) { return (Get-ChatInfo $f.FullName).Cwd }
+    return $null
+}
+
+function New-LocalProject([string]$ProjectPath) {
+    # Resolve against PowerShell's current folder (not .NET's), so "-Project ." works.
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProjectPath)
+    $name = ConvertTo-ClaudeFolderName $full
+    $existing = Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -ieq $name } | Select-Object -First 1
+    if ($existing) { $dir = $existing.FullName }
+    else {
+        $dir = Join-Path $ClaudeProjects $name
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    return [pscustomobject]@{ Dir = $dir; Label = (Split-Path -Leaf $full.TrimEnd('\', '/')); Path = $full }
+}
+
+function Resolve-LocalProject {
+    if ($Project) { return New-LocalProject $Project }
+
+    # Run from inside the project folder? Use it.
+    $hereName = ConvertTo-ClaudeFolderName (Get-Location).Path
+    if (Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq $hereName }) {
+        return New-LocalProject (Get-Location).Path
+    }
+
+    # Otherwise ask.
+    $dirs = @(Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    Write-Host ''
+    Write-Host 'Which project?' -ForegroundColor Cyan
+    $rows = @()
+    $n = 0
+    foreach ($d in $dirs) {
+        $count = @(Get-ChildItem -LiteralPath $d.FullName -Filter *.jsonl -File -ErrorAction SilentlyContinue).Count
+        if ($count -eq 0) { continue }
+        $n++
+        $p = Get-ProjectPathFromChats $d.FullName
+        if (-not $p) { $p = $d.Name }
+        $rows += [pscustomobject]@{ N = $n; Path = $p }
+        Write-Host ('  {0,2}) {1}   ({2} chats)' -f $n, $p, $count)
+    }
+    Write-Host '   0) Type a project folder path (e.g. a project that has no chats on this laptop yet)'
+    $ans = (Read-Host 'Number').Trim()
+    if ($ans -eq '0') {
+        $p = (Read-Host 'Project folder path').Trim().Trim('"')
+        return New-LocalProject $p
+    }
+    $row = $rows | Where-Object { [string]$_.N -eq $ans } | Select-Object -First 1
+    if (-not $row) { throw "No project number $ans." }
+    return New-LocalProject $row.Path
+}
+
+function Resolve-DriveRoot {
+    if ($DriveRoot) {
+        if (-not (Test-Path -LiteralPath $DriveRoot)) { throw "Folder not found: $DriveRoot" }
+        return $DriveRoot
+    }
+    if (Test-Path -LiteralPath $ConfigFile) {
+        $saved = (Get-Content -LiteralPath $ConfigFile -Raw).Trim()
+        if ($saved -and (Test-Path -LiteralPath $saved)) { return $saved }
+    }
+    $cands = @()
+    foreach ($d in (Get-PSDrive -PSProvider FileSystem)) { $cands += (Join-Path $d.Root 'My Drive') }
+    $cands += (Join-Path $env:USERPROFILE 'My Drive')
+    $cands += (Join-Path $env:USERPROFILE 'Google Drive\My Drive')
+    $cands += (Join-Path $env:USERPROFILE 'Google Drive')
+    $found = $cands | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $found) {
+        Write-Host ''
+        Write-Host 'Google Drive folder not found. Install "Google Drive for desktop" and sign in,' -ForegroundColor Yellow
+        Write-Host 'or paste the path of your Drive folder (the one called "My Drive").' -ForegroundColor Yellow
+        $found = (Read-Host 'My Drive folder').Trim().Trim('"')
+        if (-not $found -or -not (Test-Path -LiteralPath $found)) { throw "Folder not found: $found" }
+    }
+    Set-Content -LiteralPath $ConfigFile -Value $found
+    Write-Host "Using Google Drive folder: $found" -ForegroundColor DarkGray
+    return $found
+}
+
+function Get-SyncState([string]$From, [string]$To) {
+    # missing = not at destination; same = identical size; newer/older = which side changed last
+    if (-not (Test-Path -LiteralPath $To)) { return 'missing' }
+    $a = Get-Item -LiteralPath $From; $b = Get-Item -LiteralPath $To
+    if ($a.Length -eq $b.Length) { return 'same' }
+    if ($a.LastWriteTimeUtc -gt $b.LastWriteTimeUtc) { return 'newer' }
+    return 'older'
+}
+
+function Copy-Chat([string]$Id, [string]$FromDir, [string]$ToDir) {
+    Copy-Item -LiteralPath (Join-Path $FromDir "$Id.jsonl") -Destination $ToDir -Force
+    # A chat can have a folder with the same id (sub-agent chats, large tool outputs).
+    $sub = Join-Path $FromDir $Id
+    if (Test-Path -LiteralPath $sub -PathType Container) {
+        $dest = Join-Path $ToDir $Id
+        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        Copy-Item -Path (Join-Path $sub '*') -Destination $dest -Recurse -Force
+    }
+}
+
+function ConvertFrom-Pick([string]$Text, [int]$Max) {
+    $nums = @()
+    foreach ($part in ($Text -split '[,\s]+')) {
+        if (-not $part) { continue }
+        if ($part -match '^(\d+)-(\d+)$') { $nums += [int]$Matches[1]..[int]$Matches[2] }
+        elseif ($part -match '^\d+$') { $nums += [int]$part }
+        else { throw "Not a number: $part" }
+    }
+    $bad = $nums | Where-Object { $_ -lt 1 -or $_ -gt $Max }
+    if ($bad) { throw "No chat number $($bad -join ', ')." }
+    return ($nums | Select-Object -Unique)
+}
+
+function Format-Size([long]$Bytes) {
+    if ($Bytes -ge 1MB) { return '{0:N1} MB' -f ($Bytes / 1MB) }
+    return '{0:N0} KB' -f ($Bytes / 1KB)
+}
+
+# ---------- push ----------
+
+function Invoke-Push {
+    $local = Resolve-LocalProject
+    $root = Resolve-DriveRoot
+    $driveChats = Join-Path $root 'claude-chats'
+    $driveDir = Join-Path $driveChats $local.Label
+    New-Item -ItemType Directory -Force -Path $driveDir | Out-Null
+
+    $chats = @(Get-ChildItem -LiteralPath $local.Dir -Filter *.jsonl -File | Sort-Object LastWriteTime -Descending)
+    if ($chats.Count -eq 0) { Write-Host "No chats for $($local.Path) on this laptop."; return }
+
+    Write-Host ''
+    Write-Host "Chats for $($local.Path) on this laptop:" -ForegroundColor Cyan
+    $rows = @()
+    $i = 0
+    foreach ($c in $chats) {
+        $i++
+        $id = [IO.Path]::GetFileNameWithoutExtension($c.Name)
+        $state = Get-SyncState $c.FullName (Join-Path $driveDir $c.Name)
+        $info = Get-ChatInfo $c.FullName
+        switch ($state) {
+            'missing' { $tag = '';                                   $color = 'Gray' }
+            'same'    { $tag = '[on Drive]';                         $color = 'DarkGray' }
+            'newer'   { $tag = '[on Drive - will update]';           $color = 'Green' }
+            'older'   { $tag = '[Drive copy is newer - pull first]'; $color = 'Yellow' }
+        }
+        Write-Host ('  {0,2}) {1:dd MMM HH:mm}  {2,8}  {3}  {4}' -f $i, $c.LastWriteTime, (Format-Size $c.Length), $info.Title, $tag) -ForegroundColor $color
+        $rows += [pscustomobject]@{ N = $i; Id = $id; State = $state; Title = $info.Title }
+    }
+
+    # Chats already on Drive that you continued here: update them.
+    $updated = @()
+    foreach ($r in ($rows | Where-Object { $_.State -eq 'newer' })) {
+        Copy-Chat $r.Id $local.Dir $driveDir
+        $updated += $r
+    }
+
+    Write-Host ''
+    if (-not $Pick) {
+        $Pick = Read-Host 'Numbers of the chats to ADD to Drive (e.g. 1,3 or 2-4), or press Enter for none'
+    }
+    $added = @()
+    if ($Pick -and $Pick.Trim() -ne 'none') {
+        foreach ($n in (ConvertFrom-Pick $Pick $rows.Count)) {
+            $r = $rows[$n - 1]
+            if ($r.State -eq 'older') {
+                Write-Host "  Skipped $n) $($r.Title): Drive has a newer copy. Run pull first." -ForegroundColor Yellow
+                continue
+            }
+            if ($r.State -eq 'missing') { Copy-Chat $r.Id $local.Dir $driveDir; $added += $r }
+        }
+    }
+
+    # Keep a copy of this tool on Drive so the other laptop can run it from there.
+    $toolDir = Join-Path $driveChats '_sync-tool'
+    if ($PSScriptRoot -and ((Resolve-Path $PSScriptRoot).Path -ne $toolDir)) {
+        New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+        Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd' } |
+            Copy-Item -Destination $toolDir -Force
+    }
+
+    Write-Host ''
+    foreach ($r in $added)   { Write-Host "  Added:   $($r.Title)" -ForegroundColor Green }
+    foreach ($r in $updated) { Write-Host "  Updated: $($r.Title)" -ForegroundColor Green }
+    if (-not $added -and -not $updated) { Write-Host '  Nothing new to send.' }
+    Write-Host ''
+    Write-Host "Drive folder: $driveDir"
+    Write-Host 'Wait for the Google Drive icon to say it is up to date before you pull on the other laptop.'
+}
+
+# ---------- pull ----------
+
+function Invoke-Pull {
+    $local = Resolve-LocalProject
+    $root = Resolve-DriveRoot
+    $driveChats = Join-Path $root 'claude-chats'
+    $driveDir = Join-Path $driveChats $local.Label
+
+    if (-not (Test-Path -LiteralPath $driveDir)) {
+        $choices = @(Get-ChildItem -LiteralPath $driveChats -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne '_sync-tool' })
+        if ($choices.Count -eq 0) { throw "No chats on Drive yet ($driveChats). Push from the other laptop first." }
+        Write-Host ''
+        Write-Host "No Drive chats named '$($local.Label)'. Which Drive project should go into $($local.Path)?" -ForegroundColor Cyan
+        for ($k = 0; $k -lt $choices.Count; $k++) { Write-Host ('  {0,2}) {1}' -f ($k + 1), $choices[$k].Name) }
+        $ans = [int](Read-Host 'Number')
+        if ($ans -lt 1 -or $ans -gt $choices.Count) { throw "No project number $ans." }
+        $driveDir = $choices[$ans - 1].FullName
+    }
+
+    $got = @(); $newerHere = @(); $same = 0
+    foreach ($c in (Get-ChildItem -LiteralPath $driveDir -Filter *.jsonl -File)) {
+        $id = [IO.Path]::GetFileNameWithoutExtension($c.Name)
+        $state = Get-SyncState $c.FullName (Join-Path $local.Dir $c.Name)
+        $title = (Get-ChatInfo $c.FullName).Title
+        switch ($state) {
+            'missing' { Copy-Chat $id $driveDir $local.Dir; $got += "  New:     $title" }
+            'newer'   { Copy-Chat $id $driveDir $local.Dir; $got += "  Updated: $title" }
+            'older'   { $newerHere += "  Kept this laptop's newer copy: $title (push it to update Drive)" }
+            'same'    { $same++ }
+        }
+    }
+
+    Write-Host ''
+    $got       | ForEach-Object { Write-Host $_ -ForegroundColor Green }
+    $newerHere | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
+    if (-not $got) { Write-Host '  Nothing new on Drive.' }
+    if ($same) { Write-Host "  $same chat(s) already up to date." -ForegroundColor DarkGray }
+    Write-Host ''
+    Write-Host "Chats are in: $($local.Dir)"
+    if ($got) { Write-Host 'Reload VS Code (Ctrl+Shift+P > Developer: Reload Window) to see them in Past Conversations.' }
+}
+
+# ---------- main ----------
+
+if (-not $Action) { $Action = (Read-Host 'Type push (send chats to Drive) or pull (get chats from Drive)').Trim() }
+switch ($Action.ToLower()) {
+    'push'  { Invoke-Push }
+    'pull'  { Invoke-Pull }
+    default { throw "Unknown action '$Action'. Use push or pull." }
+}

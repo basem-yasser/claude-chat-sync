@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-label="claude-chat-sync: move your Claude Code chats between Windows PCs with Google Drive">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1020"/>
+      <stop offset="1" stop-color="#1d1745"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2dd4bf"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="cloud" gradientUnits="userSpaceOnUse" x1="868" y1="0" x2="1016" y2="0">
+      <stop offset="0" stop-color="#2dd4bf"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#7c6cf0" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#7c6cf0" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#ffffff" fill-opacity="0.06"/>
+    </pattern>
+    <marker id="headTeal" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2dd4bf"/>
+    </marker>
+    <marker id="headViolet" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#a78bfa"/>
+    </marker>
+  </defs>
+
+  <rect width="1280" height="400" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#dots)"/>
+  <ellipse cx="945" cy="210" rx="330" ry="190" fill="url(#glow)"/>
+
+  <!-- text -->
+  <g font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+    <rect x="80" y="96" width="64" height="6" rx="3" fill="url(#accent)"/>
+    <text x="78" y="172" font-size="60" font-weight="800" fill="#ffffff" letter-spacing="-1">claude-chat-sync</text>
+    <text x="80" y="222" font-size="26" fill="#cbd5e1">Move your Claude Code chats between</text>
+    <text x="80" y="258" font-size="26" fill="#cbd5e1">Windows PCs with Google Drive.</text>
+
+    <g font-size="16" fill="#e2e8f0" text-anchor="middle">
+      <rect x="80" y="294" width="112" height="36" rx="18" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.18"/>
+      <text x="136" y="317">Windows</text>
+      <rect x="204" y="294" width="132" height="36" rx="18" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.18"/>
+      <text x="270" y="317">PowerShell</text>
+      <rect x="348" y="294" width="150" height="36" rx="18" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.18"/>
+      <text x="423" y="317">Double-click</text>
+    </g>
+  </g>
+
+  <!-- PC A -->
+  <g>
+    <rect x="690" y="200" width="170" height="105" rx="10" fill="#111827" stroke="#475569" stroke-width="3"/>
+    <rect x="706" y="216" width="92" height="14" rx="7" fill="#2dd4bf" fill-opacity="0.85"/>
+    <rect x="750" y="238" width="94" height="14" rx="7" fill="#a78bfa" fill-opacity="0.85"/>
+    <rect x="706" y="260" width="70" height="14" rx="7" fill="#2dd4bf" fill-opacity="0.85"/>
+    <rect x="766" y="282" width="78" height="12" rx="6" fill="#a78bfa" fill-opacity="0.6"/>
+    <path d="M668 312 L882 312 L866 328 L684 328 Z" fill="#334155"/>
+  </g>
+
+  <!-- PC B -->
+  <g>
+    <rect x="1020" y="200" width="170" height="105" rx="10" fill="#111827" stroke="#475569" stroke-width="3"/>
+    <rect x="1036" y="216" width="92" height="14" rx="7" fill="#2dd4bf" fill-opacity="0.85"/>
+    <rect x="1080" y="238" width="94" height="14" rx="7" fill="#a78bfa" fill-opacity="0.85"/>
+    <rect x="1036" y="260" width="70" height="14" rx="7" fill="#2dd4bf" fill-opacity="0.85"/>
+    <rect x="1096" y="282" width="78" height="12" rx="6" fill="#a78bfa" fill-opacity="0.6"/>
+    <path d="M998 312 L1212 312 L1196 328 L1014 328 Z" fill="#334155"/>
+  </g>
+
+  <!-- cloud -->
+  <g fill="url(#cloud)">
+    <circle cx="902" cy="124" r="32"/>
+    <circle cx="942" cy="104" r="42"/>
+    <circle cx="984" cy="124" r="30"/>
+    <rect x="882" y="124" width="122" height="32" rx="16"/>
+  </g>
+
+  <!-- arrows -->
+  <path d="M775 192 C775 140 818 120 860 122" fill="none" stroke="#2dd4bf" stroke-width="3" stroke-dasharray="7 7" marker-end="url(#headTeal)"/>
+  <path d="M1020 122 C1062 120 1105 140 1105 188" fill="none" stroke="#a78bfa" stroke-width="3" stroke-dasharray="7 7" marker-end="url(#headViolet)"/>
+
+  <g font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+    <text x="942" y="142" font-size="16" font-weight="700" fill="#0b1020" text-anchor="middle">My Drive</text>
+    <text x="786" y="118" font-size="18" font-weight="600" fill="#2dd4bf" text-anchor="end">push</text>
+    <text x="1094" y="118" font-size="18" font-weight="600" fill="#a78bfa">pull</text>
+    <text x="775" y="362" font-size="18" fill="#94a3b8" text-anchor="middle">PC A</text>
+    <text x="1105" y="362" font-size="18" fill="#94a3b8" text-anchor="middle">PC B</text>
+  </g>
+</svg>
