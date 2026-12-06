@@ -20,8 +20,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ClaudeProjects = Join-Path $env:USERPROFILE '.claude\projects'
-$ConfigFile     = Join-Path $env:USERPROFILE '.claude\chat-sync-drive.txt'
+$ClaudeHome     = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
+$ClaudeProjects = Join-Path $ClaudeHome 'projects'
+$ConfigFile     = Join-Path $ClaudeHome 'chat-sync-drive.txt'
 
 # ---------- helpers ----------
 
@@ -36,7 +37,7 @@ function Get-ChatInfo([string]$Path) {
         if (-not $line) { continue }
         try { $o = $line | ConvertFrom-Json } catch { continue }
         if (-not $cwd -and $o.cwd) { $cwd = [string]$o.cwd }
-        if (-not $text -and $o.type -eq 'user' -and $o.message) {
+        if (-not $text -and $o.type -eq 'user' -and $o.message -and -not $o.isMeta) {
             $c = $o.message.content
             if ($c -is [string]) { $t = $c }
             else { $t = ($c | Where-Object { $_.type -eq 'text' -and $_.text -notmatch '^\s*<' } | Select-Object -First 1).text }
@@ -50,10 +51,24 @@ function Get-ChatInfo([string]$Path) {
 }
 
 function Get-ProjectPathFromChats([string]$Dir) {
-    $f = Get-ChildItem -LiteralPath $Dir -Filter *.jsonl -File -ErrorAction SilentlyContinue |
-         Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($f) { return (Get-ChatInfo $f.FullName).Cwd }
-    return $null
+    # The project path a chat folder belongs to, read from its chats. Foreign = only chats from another computer.
+    $first = $null
+    $want = Split-Path -Leaf $Dir
+    $files = Get-ChildItem -LiteralPath $Dir -Filter *.jsonl -File -ErrorAction SilentlyContinue |
+             Sort-Object LastWriteTime -Descending | Select-Object -First 10
+    foreach ($f in $files) {
+        $c = (Get-ChatInfo $f.FullName).Cwd
+        if (-not $c) { continue }
+        if (-not $first) { $first = $c }
+        # Chats pulled from another computer carry that computer's path: prefer one made here.
+        if ((ConvertTo-ClaudeFolderName $c) -ieq $want) { return [pscustomobject]@{ Path = $c; Foreign = $false } }
+    }
+    return [pscustomobject]@{ Path = $first; Foreign = [bool]$first }
+}
+
+function Get-PathLeaf([string]$Path) {
+    # Works for Windows and Linux/macOS paths alike.
+    return @($Path -split '[\\/]' | Where-Object { $_ })[-1]
 }
 
 function New-LocalProject([string]$ProjectPath) {
@@ -67,7 +82,7 @@ function New-LocalProject([string]$ProjectPath) {
         $dir = Join-Path $ClaudeProjects $name
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
-    return [pscustomobject]@{ Dir = $dir; Label = (Split-Path -Leaf $full.TrimEnd('\', '/')); Path = $full }
+    return [pscustomobject]@{ Dir = $dir; Label = (Get-PathLeaf $full); Path = $full }
 }
 
 function Resolve-LocalProject {
@@ -89,10 +104,12 @@ function Resolve-LocalProject {
         $count = @(Get-ChildItem -LiteralPath $d.FullName -Filter *.jsonl -File -ErrorAction SilentlyContinue).Count
         if ($count -eq 0) { continue }
         $n++
-        $p = Get-ProjectPathFromChats $d.FullName
+        $pp = Get-ProjectPathFromChats $d.FullName
+        $p = $pp.Path
         if (-not $p) { $p = $d.Name }
-        $rows += [pscustomobject]@{ N = $n; Path = $p }
-        Write-Host ('  {0,2}) {1}   ({2} chats)' -f $n, $p, $count)
+        $note = ''; if ($pp.Foreign) { $note = ', from another computer' }
+        $rows += [pscustomobject]@{ N = $n; Path = $p; Dir = $d.FullName }
+        Write-Host ('  {0,2}) {1}   ({2} chats{3})' -f $n, $p, $count, $note)
     }
     Write-Host '   0) Type a project folder path (e.g. a project that has no chats on this laptop yet)'
     $ans = (Read-Host 'Number').Trim()
@@ -102,7 +119,8 @@ function Resolve-LocalProject {
     }
     $row = $rows | Where-Object { [string]$_.N -eq $ans } | Select-Object -First 1
     if (-not $row) { throw "No project number $ans." }
-    return New-LocalProject $row.Path
+    # Use the folder that was listed, not one rebuilt from the path (the path may come from another computer).
+    return [pscustomobject]@{ Dir = $row.Dir; Label = (Get-PathLeaf $row.Path); Path = $row.Path }
 }
 
 function Resolve-DriveRoot {
@@ -228,7 +246,7 @@ function Invoke-Push {
     $toolDir = Join-Path $driveChats '_sync-tool'
     if ($PSScriptRoot -and ((Resolve-Path $PSScriptRoot).Path -ne $toolDir)) {
         New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
-        Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd' } |
+        Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh' } |
             Copy-Item -Destination $toolDir -Force
     }
 

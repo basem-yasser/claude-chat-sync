@@ -1,0 +1,367 @@
+#!/usr/bin/env bash
+# claude-chat-sync: move Claude Code chats between computers through Google Drive (or any synced folder).
+# https://github.com/basem-yasser/claude-chat-sync  (MIT licence; unofficial, not made by Anthropic)
+#
+#   push : pick chats on this computer and copy them to the synced folder.
+#          Chats already there are updated automatically if you continued them here.
+#   pull : copy the chats from the synced folder onto this computer (new ones, and newer copies).
+#
+# Layout:  <Drive>/claude-chats/<project folder name>/<chat id>.jsonl   (same as the Windows version,
+#          so chats can move between Windows, Linux and macOS)
+#
+# Usage:   bash claude-chats-sync.sh push|pull [--project DIR] [--drive DIR] [--pick "1,3"]
+#
+# Needs only bash 3.2+ and standard tools (sed, grep, awk, stat, date, cp): Linux, macOS, Git Bash.
+
+CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+CLAUDE_PROJECTS="$CLAUDE_HOME/projects"
+CONFIG_FILE="$CLAUDE_HOME/chat-sync-drive.txt"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+ACTION=""; PROJECT=""; DRIVE_ROOT=""; PICK=""; PICK_SET=0
+
+if [ -t 1 ]; then
+    C_CYAN=$'\033[36m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_DIM=$'\033[90m'; C_OFF=$'\033[0m'
+else
+    C_CYAN=""; C_GREEN=""; C_YELLOW=""; C_DIM=""; C_OFF=""
+fi
+
+# ---------- helpers ----------
+
+usage() {
+    cat <<'EOF'
+Usage: bash claude-chats-sync.sh push|pull [options]
+
+  push               Pick chats on this computer and copy them to Google Drive.
+  pull               Copy the chats on Google Drive onto this computer.
+
+  --project DIR      The project's code folder (default: this folder, or a menu).
+  --drive DIR        The synced folder to use, e.g. ~/gdrive (found and remembered otherwise).
+  --pick "1,3"       push only: chat numbers to add, e.g. "1,3" or "2-4", or "none".
+EOF
+}
+
+die() { printf '%sError: %s%s\n' "$C_YELLOW" "$*" "$C_OFF" >&2; exit 1; }
+
+# Claude Code names a project's chat folder after its path: every non letter/digit becomes '-'.
+encode() { printf '%s' "$1" | sed -E 's#[/\\]+$##; s#[^A-Za-z0-9]#-#g'; }
+lower()  { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+leaf()   { printf '%s' "$1" | sed -E 's#[/\\]+$##; s#.*[/\\]##'; }
+
+fsize() { wc -c < "$1" | tr -d ' '; }
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }                       # GNU, then BSD/macOS
+fmt_time() { date -d "@$1" '+%d %b %H:%M' 2>/dev/null || date -r "$1" '+%d %b %H:%M'; }
+fmt_size() { awk -v b="$1" 'BEGIN { if (b >= 1048576) printf "%.1f MB", b / 1048576; else printf "%d KB", b / 1024 + 0.5 }'; }
+
+list_chats() {  # chat file names in a folder, newest first
+    ls -1t "$1" 2>/dev/null | grep '\.jsonl$' || true
+}
+
+chat_cwd() {
+    head -n 300 "$1" | grep -o '"cwd":"[^"]*"' | head -n 1 | sed -e 's/^"cwd":"//; s/"$//; s/\\\\/\\/g'
+}
+
+chat_title() {
+    local t
+    t=$(head -n 300 "$1" | grep '"type":"user"' | grep -v '"tool_result"' | grep -v '"isMeta":true' \
+        | sed -nE \
+            -e 's/.*"message":\{"role":"user","content":"(([^"\\]|\\.)*)".*/\1/p' \
+            -e 's/.*"message":\{"role":"user","content":\[\{"type":"text","text":"(([^"\\]|\\.)*)".*/\1/p' \
+        | grep -v '^[[:space:]]*<' | head -n 1)
+    t=$(printf '%s' "$t" | sed -e 's/\\[nrt]/ /g; s/\\"/"/g; s/\\\\/\\/g' | tr -s '[:space:]' ' ' \
+        | sed -e 's/^ //; s/ $//')
+    if [ -z "$t" ]; then t="(no message)"; fi
+    printf '%s' "$t" | awk '{ if (length($0) > 60) print substr($0, 1, 57) "..."; else print }'
+}
+
+find_project_dir() {  # the chat folder for an encoded name, matched without regard to case
+    local want name
+    want=$(lower "$1")
+    for name in $(ls -1 "$CLAUDE_PROJECTS" 2>/dev/null); do
+        if [ "$(lower "$name")" = "$want" ] && [ -d "$CLAUDE_PROJECTS/$name" ]; then
+            printf '%s' "$CLAUDE_PROJECTS/$name"; return
+        fi
+    done
+}
+
+project_path_for_dir() {  # sets PP_PATH (the project path a chat folder belongs to) and PP_FOREIGN
+    local dir="$1" want f c
+    want=$(lower "$(basename "$dir")")
+    PP_PATH=""; PP_FOREIGN=0
+    for f in $(list_chats "$dir" | head -n 10); do
+        c=$(chat_cwd "$dir/$f")
+        if [ -z "$c" ]; then continue; fi
+        # Chats pulled from another computer carry that computer's path: prefer one made here.
+        if [ "$(lower "$(encode "$c")")" = "$want" ]; then PP_PATH="$c"; PP_FOREIGN=0; return; fi
+        if [ -z "$PP_PATH" ]; then PP_PATH="$c"; PP_FOREIGN=1; fi
+    done
+}
+
+abs_path() {  # absolute path, also for a folder that doesn't exist on this computer
+    local p="$1"
+    case "$p" in "~") p="$HOME" ;; "~/"*) p="$HOME/${p#\~/}" ;; esac
+    if [ -d "$p" ]; then (cd "$p" && pwd -P); return; fi
+    case "$p" in /*) printf '%s' "$p" ;; *) printf '%s/%s' "$(pwd -P)" "$p" ;; esac
+}
+
+set_local_project() {
+    LOCAL_PATH=$(abs_path "$1")
+    local name; name=$(encode "$LOCAL_PATH")
+    LOCAL_DIR=$(find_project_dir "$name")
+    if [ -z "$LOCAL_DIR" ]; then
+        LOCAL_DIR="$CLAUDE_PROJECTS/$name"
+        mkdir -p "$LOCAL_DIR" || die "Could not create $LOCAL_DIR"
+    fi
+    LOCAL_LABEL=$(leaf "$LOCAL_PATH")
+}
+
+resolve_local_project() {
+    if [ -n "$PROJECT" ]; then set_local_project "$PROJECT"; return; fi
+
+    # Run from inside the project folder? Use it.
+    local here; here=$(pwd -P)
+    if [ -n "$(find_project_dir "$(encode "$here")")" ]; then set_local_project "$here"; return; fi
+
+    # Otherwise ask.
+    local n=0 name d count p ans note
+    local -a dirs paths
+    echo
+    echo "${C_CYAN}Which project?${C_OFF}"
+    for name in $(ls -1t "$CLAUDE_PROJECTS" 2>/dev/null); do
+        d="$CLAUDE_PROJECTS/$name"
+        if [ ! -d "$d" ]; then continue; fi
+        count=$(list_chats "$d" | wc -l | tr -d ' ')
+        if [ "$count" -eq 0 ]; then continue; fi
+        n=$((n + 1))
+        project_path_for_dir "$d"; p="$PP_PATH"; if [ -z "$p" ]; then p="$name"; fi
+        note=""; if [ "$PP_FOREIGN" -eq 1 ]; then note=", from another computer"; fi
+        dirs[$n]="$d"; paths[$n]="$p"
+        printf '  %2d) %s   (%s chats%s)\n' "$n" "$p" "$count" "$note"
+    done
+    echo "   0) Type a project folder path (e.g. a project that has no chats on this computer yet)"
+    read -r -p "Number: " ans || die "No answer."
+    if [ "$ans" = "0" ]; then
+        read -r -p "Project folder path: " p || die "No answer."
+        p="${p%\"}"; p="${p#\"}"
+        set_local_project "$p"; return
+    fi
+    case "$ans" in ''|*[!0-9]*) die "No project number '$ans'." ;; esac
+    if [ "$ans" -lt 1 ] || [ "$ans" -gt "$n" ]; then die "No project number $ans."; fi
+    LOCAL_DIR="${dirs[$ans]}"; LOCAL_PATH="${paths[$ans]}"; LOCAL_LABEL=$(leaf "$LOCAL_PATH")
+}
+
+resolve_drive_root() {
+    if [ -n "$DRIVE_ROOT" ]; then
+        DRIVE_ROOT=$(abs_path "$DRIVE_ROOT")
+        [ -d "$DRIVE_ROOT" ] || die "Folder not found: $DRIVE_ROOT"
+        return
+    fi
+    if [ -f "$CONFIG_FILE" ]; then
+        local saved; saved=$(head -n 1 "$CONFIG_FILE" | tr -d '\r')
+        if [ -n "$saved" ] && [ -d "$saved" ]; then DRIVE_ROOT="$saved"; return; fi
+    fi
+    local c
+    for c in "$HOME"/Library/CloudStorage/GoogleDrive-*/"My Drive" \
+             "/Volumes/GoogleDrive/My Drive" \
+             "$HOME/Google Drive/My Drive" "$HOME/Google Drive" "$HOME/GoogleDrive" \
+             "$HOME/gdrive" "$HOME/google-drive" \
+             "$HOME"/Insync/*/"My Drive" "$HOME"/Insync/*/"Google Drive"; do
+        if [ -d "$c" ]; then DRIVE_ROOT="$c"; break; fi
+    done
+    if [ -z "$DRIVE_ROOT" ]; then
+        echo
+        echo "${C_YELLOW}Google Drive folder not found.${C_OFF}"
+        echo "On macOS install Google Drive for desktop. On Linux mount your Drive with rclone"
+        echo "(see the README), or use any folder that syncs, such as Dropbox or Nextcloud."
+        read -r -p "Synced folder (e.g. ~/gdrive): " DRIVE_ROOT || die "No answer."
+        DRIVE_ROOT="${DRIVE_ROOT%\"}"; DRIVE_ROOT="${DRIVE_ROOT#\"}"
+        DRIVE_ROOT=$(abs_path "$DRIVE_ROOT")
+        [ -d "$DRIVE_ROOT" ] || die "Folder not found: $DRIVE_ROOT"
+    fi
+    mkdir -p "$CLAUDE_HOME" && printf '%s\n' "$DRIVE_ROOT" > "$CONFIG_FILE"
+    echo "${C_DIM}Using synced folder: $DRIVE_ROOT${C_OFF}"
+}
+
+sync_state() {  # missing = not at destination; same = identical size; newer/older = which side changed last
+    if [ ! -f "$2" ]; then echo missing; return; fi
+    if [ "$(fsize "$1")" = "$(fsize "$2")" ]; then echo same; return; fi
+    if [ "$(mtime "$1")" -gt "$(mtime "$2")" ]; then echo newer; else echo older; fi
+}
+
+copy_chat() {  # id, from folder, to folder
+    cp -p "$2/$1.jsonl" "$3/" 2>/dev/null || cp "$2/$1.jsonl" "$3/" || die "Could not copy chat $1"
+    # A chat can have a folder with the same id (sub-agent chats, large tool outputs).
+    if [ -d "$2/$1" ]; then
+        mkdir -p "$3/$1" || die "Could not create $3/$1"
+        cp -Rp "$2/$1/." "$3/$1/" 2>/dev/null || cp -R "$2/$1/." "$3/$1/" || die "Could not copy $2/$1"
+    fi
+}
+
+parse_pick() {  # sets PICKED to the chosen numbers, without repeats
+    local text="$1" max="$2" part a b i
+    PICKED=" "
+    for part in $(printf '%s' "$text" | tr ',' ' '); do
+        case "$part" in
+            *-*) a="${part%%-*}"; b="${part#*-}" ;;
+            *)   a="$part"; b="$part" ;;
+        esac
+        case "$a" in ''|*[!0-9]*) die "Not a number: $part" ;; esac
+        case "$b" in ''|*[!0-9]*) die "Not a number: $part" ;; esac
+        if [ "$a" -lt 1 ] || [ "$b" -gt "$max" ] || [ "$a" -gt "$b" ]; then die "No chat number $part."; fi
+        i=$a
+        while [ "$i" -le "$b" ]; do
+            case "$PICKED" in *" $i "*) ;; *) PICKED="$PICKED$i " ;; esac
+            i=$((i + 1))
+        done
+    done
+}
+
+# ---------- push ----------
+
+do_push() {
+    resolve_local_project
+    resolve_drive_root
+    local drive_chats="$DRIVE_ROOT/claude-chats"
+    local drive_dir="$drive_chats/$LOCAL_LABEL"
+    mkdir -p "$drive_dir" || die "Could not create $drive_dir"
+
+    local n=0 f id p st title tag col i
+    local -a ids states titles added updated
+    local chats; chats=$(list_chats "$LOCAL_DIR")
+    if [ -z "$chats" ]; then echo "No chats for $LOCAL_PATH on this computer."; return; fi
+
+    echo
+    echo "${C_CYAN}Chats for $LOCAL_PATH on this computer:${C_OFF}"
+    for f in $chats; do
+        n=$((n + 1)); id="${f%.jsonl}"; p="$LOCAL_DIR/$f"
+        st=$(sync_state "$p" "$drive_dir/$f")
+        title=$(chat_title "$p")
+        case "$st" in
+            missing) tag="";                                   col="" ;;
+            same)    tag="[on Drive]";                         col="$C_DIM" ;;
+            newer)   tag="[on Drive - will update]";           col="$C_GREEN" ;;
+            older)   tag="[Drive copy is newer - pull first]"; col="$C_YELLOW" ;;
+        esac
+        printf '%s  %2d) %s  %8s  %s  %s%s\n' "$col" "$n" "$(fmt_time "$(mtime "$p")")" \
+            "$(fmt_size "$(fsize "$p")")" "$title" "$tag" "$C_OFF"
+        ids[$n]="$id"; states[$n]="$st"; titles[$n]="$title"
+    done
+
+    # Chats already on Drive that you continued here: update them.
+    i=1
+    while [ "$i" -le "$n" ]; do
+        if [ "${states[$i]}" = "newer" ]; then
+            copy_chat "${ids[$i]}" "$LOCAL_DIR" "$drive_dir"
+            updated[${#updated[@]}]="${titles[$i]}"
+        fi
+        i=$((i + 1))
+    done
+
+    echo
+    if [ "$PICK_SET" -eq 0 ]; then
+        read -r -p "Numbers of the chats to ADD to Drive (e.g. 1,3 or 2-4), or press Enter for none: " PICK || PICK=""
+    fi
+    if [ -n "$PICK" ] && [ "$PICK" != "none" ]; then
+        parse_pick "$PICK" "$n"
+        for i in $PICKED; do
+            if [ "${states[$i]}" = "older" ]; then
+                echo "${C_YELLOW}  Skipped $i) ${titles[$i]}: Drive has a newer copy. Run pull first.${C_OFF}"
+            elif [ "${states[$i]}" = "missing" ]; then
+                copy_chat "${ids[$i]}" "$LOCAL_DIR" "$drive_dir"
+                added[${#added[@]}]="${titles[$i]}"
+            fi
+        done
+    fi
+
+    # Keep a copy of this tool on Drive so the other computer can run it from there.
+    local tool_dir="$drive_chats/_sync-tool"
+    if [ "$SCRIPT_DIR" != "$(abs_path "$tool_dir")" ]; then
+        mkdir -p "$tool_dir"
+        for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.ps1 "$SCRIPT_DIR"/*.cmd; do
+            if [ -f "$f" ]; then cp "$f" "$tool_dir/"; fi
+        done
+    fi
+
+    echo
+    for i in "${added[@]}";   do echo "${C_GREEN}  Added:   $i${C_OFF}"; done
+    for i in "${updated[@]}"; do echo "${C_GREEN}  Updated: $i${C_OFF}"; done
+    if [ "${#added[@]}" -eq 0 ] && [ "${#updated[@]}" -eq 0 ]; then echo "  Nothing new to send."; fi
+    echo
+    echo "Drive folder: $drive_dir"
+    echo "Wait for your Drive to finish syncing before you pull on the other computer."
+}
+
+# ---------- pull ----------
+
+do_pull() {
+    resolve_local_project
+    resolve_drive_root
+    local drive_chats="$DRIVE_ROOT/claude-chats"
+    local drive_dir="$drive_chats/$LOCAL_LABEL"
+
+    if [ ! -d "$drive_dir" ]; then
+        local k=0 name ans
+        local -a choices
+        for name in $(ls -1 "$drive_chats" 2>/dev/null); do
+            if [ "$name" = "_sync-tool" ] || [ ! -d "$drive_chats/$name" ]; then continue; fi
+            k=$((k + 1)); choices[$k]="$name"
+        done
+        if [ "$k" -eq 0 ]; then die "No chats on Drive yet ($drive_chats). Push from the other computer first."; fi
+        echo
+        echo "${C_CYAN}No Drive chats named '$LOCAL_LABEL'. Which Drive project should go into $LOCAL_PATH?${C_OFF}"
+        local j=1
+        while [ "$j" -le "$k" ]; do printf '  %2d) %s\n' "$j" "${choices[$j]}"; j=$((j + 1)); done
+        read -r -p "Number: " ans || die "No answer."
+        case "$ans" in ''|*[!0-9]*) die "No project number '$ans'." ;; esac
+        if [ "$ans" -lt 1 ] || [ "$ans" -gt "$k" ]; then die "No project number $ans."; fi
+        drive_dir="$drive_chats/${choices[$ans]}"
+    fi
+
+    local f id st title same=0
+    local -a got newer_here
+    for f in $(list_chats "$drive_dir"); do
+        id="${f%.jsonl}"
+        st=$(sync_state "$drive_dir/$f" "$LOCAL_DIR/$f")
+        title=$(chat_title "$drive_dir/$f")
+        case "$st" in
+            missing) copy_chat "$id" "$drive_dir" "$LOCAL_DIR"; got[${#got[@]}]="  New:     $title" ;;
+            newer)   copy_chat "$id" "$drive_dir" "$LOCAL_DIR"; got[${#got[@]}]="  Updated: $title" ;;
+            older)   newer_here[${#newer_here[@]}]="  Kept this computer's newer copy: $title (push it to update Drive)" ;;
+            same)    same=$((same + 1)) ;;
+        esac
+    done
+
+    echo
+    for f in "${got[@]}";        do echo "${C_GREEN}$f${C_OFF}"; done
+    for f in "${newer_here[@]}"; do echo "${C_YELLOW}$f${C_OFF}"; done
+    if [ "${#got[@]}" -eq 0 ]; then echo "  Nothing new on Drive."; fi
+    if [ "$same" -gt 0 ]; then echo "${C_DIM}  $same chat(s) already up to date.${C_OFF}"; fi
+    echo
+    echo "Chats are in: $LOCAL_DIR"
+    if [ "${#got[@]}" -gt 0 ]; then
+        echo "Run 'claude --resume' in the project folder, or reload VS Code, to see them."
+    fi
+}
+
+# ---------- main ----------
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        push|pull)    ACTION="$1" ;;
+        --project|-p) PROJECT="$2"; shift ;;
+        --drive|-d)   DRIVE_ROOT="$2"; shift ;;
+        --pick)       PICK="$2"; PICK_SET=1; shift ;;
+        -h|--help)    usage; exit 0 ;;
+        *)            usage >&2; die "Unknown option: $1" ;;
+    esac
+    shift
+done
+
+if [ -z "$ACTION" ]; then
+    read -r -p "Type push (send chats to Drive) or pull (get chats from Drive): " ACTION || die "No answer."
+fi
+case "$ACTION" in
+    push) do_push ;;
+    pull) do_pull ;;
+    *)    die "Unknown action '$ACTION'. Use push or pull." ;;
+esac

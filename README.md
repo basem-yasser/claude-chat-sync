@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="claude-chat-sync: move your Claude Code chats between Windows PCs with Google Drive" width="100%">
+  <img src="assets/banner.svg" alt="claude-chat-sync: move your Claude Code chats between your computers with Google Drive" width="100%">
 </p>
 
 <p align="center">
-  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square">
-  <img alt="PowerShell 5.1 or later" src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square">
+  <img alt="Windows, macOS and Linux" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?style=flat-square">
+  <img alt="PowerShell 5.1 or later, bash 3.2 or later" src="https://img.shields.io/badge/needs-PowerShell%205.1%2B%20%7C%20bash%203.2%2B-5391FE?style=flat-square">
   <img alt="No install" src="https://img.shields.io/badge/install-none-2dd4bf?style=flat-square">
   <img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square">
 </p>
@@ -13,74 +13,81 @@
 
 ---
 
-Claude Code keeps every chat on the computer where it happened, in `%USERPROFILE%\.claude\projects`. On your other PC those conversations simply aren't there.
+Claude Code keeps every chat on the computer where it happened, in `~/.claude/projects`. On your other computer those conversations simply aren't there.
 
-**claude-chat-sync** copies the chats you pick into your Google Drive, then brings them into Claude Code on your other PC. They show up in **Past Conversations** and you can resume them like any other chat.
+**claude-chat-sync** copies the chats you pick into your Google Drive, then brings them into Claude Code on your other computer. You resume them there like any other chat.
 
-- 🎯 **You choose** which chats to share. Nothing else leaves your PC.
-- 🖱️ **Double-click** to push or pull. No install, no admin rights.
+- 🎯 **You choose** which chats to share. Nothing else leaves your computer.
+- 🖱️ **One double-click on Windows**, one command on Linux and macOS. No install, no admin rights.
+- 🔀 **Mix systems freely.** Windows, macOS and Linux share the same Drive folder, so a chat started on one can carry on on another.
 - 🔄 **Keeps chats current.** Continue a shared chat, and the next push updates it.
 - 🛡️ **Never overwrites newer work.** The newer copy of a chat always wins.
-- ☁️ **Any synced folder.** Google Drive by default; OneDrive or Dropbox with one option.
+- ☁️ **Any synced folder.** Google Drive by default; Dropbox, OneDrive or Nextcloud with one option.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    A["💻 PC A<br/>Claude Code chats"] -- "push<br/>(the chats you pick)" --> D[("☁️ Google Drive<br/>My Drive\claude-chats")]
-    D -- "pull<br/>(new and newer chats)" --> B["💻 PC B<br/>Claude Code chats"]
+    A["💻 Computer A<br/>Claude Code chats"] -- "push<br/>(the chats you pick)" --> D[("☁️ Google Drive<br/>My Drive/claude-chats")]
+    D -- "pull<br/>(new and newer chats)" --> B["💻 Computer B<br/>Claude Code chats"]
 ```
 
-Every Claude Code chat is one `.jsonl` file. **Push** copies the ones you pick to `My Drive\claude-chats\<project>\`, and Google Drive uploads them. **Pull** copies them into the same project on the other PC.
+Every Claude Code chat is one `.jsonl` file. **Push** copies the ones you pick to `My Drive/claude-chats/<project>/`, and your Drive uploads them. **Pull** copies them into the same project on the other computer.
 
-Each push also puts a copy of the tool in `My Drive\claude-chats\_sync-tool`, so your other PC can run it straight from Drive.
+Each push also puts a copy of the tool in `My Drive/claude-chats/_sync-tool`, so your other computer can run it straight from Drive.
 
 <p align="center">
-  <img src="assets/demo.svg" alt="A push: pick the project, see its chats, type 1,4; two chats are added and one already on Drive is updated" width="820">
+  <img src="assets/demo.svg" alt="A push on Windows: pick the project, see its chats, type 1,4; two chats are added and one already on Drive is updated" width="820">
 </p>
 
-## Quick start
+## Quick start: Windows
 
-### What you need
+**You need:** Windows 10 or 11, Claude Code, and **[Google Drive for desktop](https://www.google.com/drive/download/)** signed in to the same Google account on both computers. During Drive's setup, skip the step that offers to sync folders from your computer: this tool doesn't need any.
 
-- **Windows 10 or 11** on both PCs. PowerShell 5.1 is built in; PowerShell 7 is used if you have it.
-- **Claude Code**, in the terminal or in VS Code.
-- **[Google Drive for desktop](https://www.google.com/drive/download/)**, signed in to the same Google account on both PCs. During its setup, skip the step that offers to sync folders from your computer: this tool doesn't need any.
+1. **Get the tool.** Click **Code → Download ZIP** above and extract it, or `git clone https://github.com/basem-yasser/claude-chat-sync.git`.
+2. **Push.** Double-click **`Push chats to Drive.cmd`**, pick the project, and type the numbers of the chats to share, like `1,3` or `2-4`. Wait until the Google Drive icon in the taskbar says everything is synced.
+3. **Pull on the other computer.** Open **`My Drive\claude-chats\_sync-tool`** in File Explorer (usually `G:\My Drive\...`) and double-click **`Pull chats from Drive.cmd`**. Pick the project; if that computer has no Claude Code chats for it yet, choose `0` and type the folder where the project lives there.
+4. **Open them.** In VS Code, press `Ctrl+Shift+P` and run **Developer: Reload Window**; the chats are in **Past Conversations**. In a terminal, `claude --resume` lists them.
 
-### 1. Get the tool on PC A
+## Quick start: Linux and macOS
 
-Click **Code → Download ZIP** above and extract it, or:
+**You need:** bash (already there), Claude Code, and your Google Drive as a folder on disk:
 
-```powershell
-git clone https://github.com/basem-yasser/claude-chat-sync.git
+| System | How to get a Drive folder | Found automatically? |
+|---|---|---|
+| **macOS** | Install [Google Drive for desktop](https://www.google.com/drive/download/) | Yes (`~/Library/CloudStorage/GoogleDrive-…/My Drive`) |
+| **Linux** | Google has no Drive app for Linux. Use [rclone](https://rclone.org/drive/) (free): run `rclone config` once to add your Drive as `gdrive`, then mount it with the commands below | Yes, if mounted at `~/gdrive` |
+| **Linux** | Or [Insync](https://www.insynchq.com/) (paid) | Yes (`~/Insync/…`) |
+| **Any** | Any other folder that syncs, such as Dropbox or Nextcloud | Asked once, then remembered |
+
+```bash
+# Linux with rclone: mount your Drive at ~/gdrive (once per login)
+mkdir -p ~/gdrive
+rclone mount gdrive: ~/gdrive --vfs-cache-mode writes --daemon
 ```
 
-### 2. Push chats from PC A
+Then:
 
-1. Double-click **`Push chats to Drive.cmd`**.
-2. Pick the project.
-3. Type the numbers of the chats to share, like `1,3` or `2-4`.
-4. Wait until the Google Drive icon in the taskbar says everything is synced.
+```bash
+git clone https://github.com/basem-yasser/claude-chat-sync.git
+cd claude-chat-sync
 
-### 3. Pull them on PC B
+bash claude-chats-sync.sh push     # pick the project and the chats to share
+bash claude-chats-sync.sh pull     # on the other computer
+```
 
-1. In File Explorer, open **`My Drive\claude-chats\_sync-tool`** (usually `G:\My Drive\...`).
-2. Double-click **`Pull chats from Drive.cmd`**.
-3. Pick the project. If PC B has no Claude Code chats for it yet, choose `0` and type the folder where the project lives on PC B.
-4. In VS Code, press `Ctrl+Shift+P` and run **Developer: Reload Window**. The chats are now in **Past Conversations**. In a terminal, `claude --resume` lists them.
-
-That's it. Both PCs can push and pull, so chats can travel both ways.
+On the other computer you can also run it straight from Drive: `bash ~/gdrive/claude-chats/_sync-tool/claude-chats-sync.sh pull`. Then run `claude --resume` in the project folder, or reload VS Code, to see the chats.
 
 ## Everyday use
 
 | You want to | Do this |
 |---|---|
 | Share another chat | Push and type its number |
-| Get the latest of a shared chat | Pull on the PC you're moving to |
-| Send back what you did on PC B | Push on PC B: shared chats it changed are updated automatically |
+| Get the latest of a shared chat | Pull on the computer you're moving to |
+| Send back what you did on the other computer | Push there: shared chats it changed are updated automatically |
 
 > [!IMPORTANT]
-> **Don't continue the same chat on both PCs at the same time.** Finish on one, push, let Drive sync, then pull on the other. Two copies that both grew can't be merged, so the tool keeps each PC's newer copy and tells you.
+> **Don't continue the same chat on two computers at the same time.** Finish on one, push, let Drive sync, then pull on the other. Two copies that both grew can't be merged, so the tool keeps each computer's newer copy and tells you.
 
 ### What gets copied
 
@@ -88,67 +95,84 @@ That's it. Both PCs can push and pull, so chats can travel both ways.
 |---|---|---|
 | Only on this side | Added if you pick it | Added |
 | The same on both sides | Skipped | Skipped |
-| Newer on this PC | Drive copy updated | Kept; you're told to push it |
+| Newer on this computer | Drive copy updated | Kept; you're told to push it |
 | Newer on Drive | Skipped; you're told to pull first | Updated |
 
 A chat file only ever grows, so "newer" means a different size and a later change time.
 
 ## Command line
 
-Double-clicking runs the same script with menus. You can also call it yourself:
+The double-click files and the menus run the same scripts, which you can also call yourself:
 
 ```powershell
+# Windows (PowerShell)
 .\claude-chats-sync.ps1 push                                # menus, like double-clicking
 .\claude-chats-sync.ps1 pull -Project C:\code\my-app        # skip the project menu
 .\claude-chats-sync.ps1 push -Project . -Pick "1,3"         # no questions at all
-.\claude-chats-sync.ps1 push -DriveRoot "$env:USERPROFILE\OneDrive"   # use OneDrive instead
+.\claude-chats-sync.ps1 push -DriveRoot "$env:USERPROFILE\Dropbox"   # use Dropbox instead
 ```
 
-| Option | What it does |
-|---|---|
-| `push` / `pull` | Send chats to Drive, or bring them from Drive. Asked for if left out. |
-| `-Project` | The project's code folder. If left out, the current folder is used when Claude Code has chats for it; otherwise you get a menu. |
-| `-DriveRoot` | The synced folder to use. Google Drive is found on its own, and the choice is saved in `%USERPROFILE%\.claude\chat-sync-drive.txt`. |
-| `-Pick` | Push only: chat numbers to add, like `1,3` or `2-4`, or `none`. |
+```bash
+# Linux and macOS (bash)
+bash claude-chats-sync.sh push
+bash claude-chats-sync.sh pull --project ~/code/my-app
+bash claude-chats-sync.sh push --project . --pick "1,3"
+bash claude-chats-sync.sh push --drive ~/Dropbox
+```
 
-If PowerShell says running scripts is disabled, use the `.cmd` files, or run `powershell -ExecutionPolicy Bypass -File .\claude-chats-sync.ps1 push`. Either way the bypass applies to this one run only.
+| Windows | Linux / macOS | What it does |
+|---|---|---|
+| `push` / `pull` | `push` / `pull` | Send chats to Drive, or bring them from Drive. Asked for if left out. |
+| `-Project` | `--project` | The project's code folder. If left out, the current folder is used when Claude Code has chats for it; otherwise you get a menu. |
+| `-DriveRoot` | `--drive` | The synced folder to use. Found on its own where possible, and remembered in `~/.claude/chat-sync-drive.txt`. |
+| `-Pick` | `--pick` | Push only: chat numbers to add, like `1,3` or `2-4`, or `none`. |
+
+On Windows, if PowerShell says running scripts is disabled, use the `.cmd` files, or run `powershell -ExecutionPolicy Bypass -File .\claude-chats-sync.ps1 push`. Either way the bypass applies to this one run only.
 
 ## Where things live
 
 | What | Where |
 |---|---|
-| Claude Code's chats | `%USERPROFILE%\.claude\projects\<project path, with \ and : turned into ->\<chat id>.jsonl` |
-| Shared chats | `My Drive\claude-chats\<project folder name>\` |
-| The tool, for your other PC | `My Drive\claude-chats\_sync-tool\` |
-| Which Drive folder to use | `%USERPROFILE%\.claude\chat-sync-drive.txt` |
+| Claude Code's chats | `~/.claude/projects/<project path with every / \ : turned into ->/<chat id>.jsonl` (on Windows `~` is `%USERPROFILE%`) |
+| Shared chats | `My Drive/claude-chats/<project folder name>/` |
+| The tool, for your other computer | `My Drive/claude-chats/_sync-tool/` |
+| Which Drive folder to use | `~/.claude/chat-sync-drive.txt` |
 
-Projects are matched by **folder name**, so `C:\code\my-app` on one PC and `D:\work\my-app` on the other share their chats. The other side of that: two different projects with the same folder name would share too.
+Projects are matched by **folder name**, so `C:\code\my-app` on Windows and `~/work/my-app` on Linux share their chats. The other side of that: two different projects with the same folder name would share too.
+
+If you set `CLAUDE_CONFIG_DIR` to move Claude Code's folder, the tool follows it.
 
 ## Privacy and safety
 
-- **Chats hold everything from a session:** your messages, Claude's replies, the contents of files it read, command output, and sometimes passwords or API keys. The tool puts them only in **your own** Google Drive, as private files.
+- **Chats hold everything from a session:** your messages, Claude's replies, the contents of files it read, command output, and sometimes passwords or API keys. The tool puts them only in **your own** Drive, as private files.
 - **Never commit chat files to a git repository** or share your `claude-chats` folder. This repo's `.gitignore` blocks `*.jsonl` as a safety net.
 - The tool **only copies files**. It never deletes a chat and never touches your Claude login or settings.
-- It's one PowerShell script with no dependencies. Read it before you run it: [`claude-chats-sync.ps1`](claude-chats-sync.ps1).
+- Two small scripts with no dependencies. Read them before you run them: [`claude-chats-sync.ps1`](claude-chats-sync.ps1) for Windows, [`claude-chats-sync.sh`](claude-chats-sync.sh) for Linux and macOS.
 
 ## Troubleshooting
 
 <details>
 <summary><b>"Google Drive folder not found"</b></summary>
 
-Install Google Drive for desktop and sign in, or paste the path of your **My Drive** folder when asked. The path is remembered; to change it later, delete `%USERPROFILE%\.claude\chat-sync-drive.txt`.
+Install Google Drive for desktop (Windows, macOS) or mount your Drive with rclone (Linux), or type the path of any synced folder when asked. The path is remembered; to change it later, delete `~/.claude/chat-sync-drive.txt`.
 </details>
 
 <details>
-<summary><b>The chats don't show up in VS Code</b></summary>
+<summary><b>The chats don't show up</b></summary>
 
-Reload the window (`Ctrl+Shift+P` → **Developer: Reload Window**) and check that VS Code has the same project folder open that you picked in the menu.
+In VS Code, reload the window (`Ctrl+Shift+P` → **Developer: Reload Window**) and check that the same project folder is open that you picked in the menu. In a terminal, run `claude --resume` from inside that project folder.
 </details>
 
 <details>
 <summary><b>"Drive copy is newer - pull first"</b></summary>
 
-That chat was continued on your other PC. Pull first to get that version, then push.
+That chat was continued on your other computer. Pull first to get that version, then push.
+</details>
+
+<details>
+<summary><b>Linux: the pull doesn't see what I pushed</b></summary>
+
+Check that rclone is still mounted (`ls ~/gdrive`), and give it a minute: an rclone mount checks Google for changes about once a minute. Remounting picks them up at once.
 </details>
 
 <details>
@@ -160,14 +184,14 @@ Files downloaded from the internet are marked by Windows. Right-click each `.cmd
 <details>
 <summary><b>I pulled chats into the wrong project</b></summary>
 
-They're plain files. Delete them from `%USERPROFILE%\.claude\projects\<that project's folder>`.
+They're plain files. Delete them from `~/.claude/projects/<that project's folder>`.
 </details>
 
 ## Limits
 
-- **Windows only** for now. Pull requests for macOS and Linux are welcome.
 - It copies whole chats; it doesn't merge two copies that were continued separately.
-- It moves the conversation, not your setup: skills, plugins and settings stay on each PC.
+- It moves the conversation, not your setup: skills, plugins and settings stay on each computer.
+- Tested on Windows 11 and Ubuntu, including chats going between the two. The macOS path uses the same script and only standard tools, but hasn't been tried on a real Mac yet: reports are welcome.
 
 ## Disclaimer
 
