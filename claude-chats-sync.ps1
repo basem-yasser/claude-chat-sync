@@ -16,7 +16,8 @@ param(
     [Parameter(Position = 0)][string]$Action,
     [string]$Project,      # the code folder, e.g. C:\code\my-app
     [string]$DriveRoot,    # the Google Drive "My Drive" folder (any synced folder works: OneDrive, Dropbox...)
-    [string]$Pick          # push only: chat numbers to add, e.g. "1,3" or "2-4"; "none" to add nothing
+    [string]$Pick,         # push only: chat numbers to add, e.g. "1,3" or "2-4"; "none" to add nothing
+    [switch]$UseDrive      # pull only: when a chat was continued on both computers, take the Drive copy without asking
 )
 
 $ErrorActionPreference = 'Stop'
@@ -150,13 +151,43 @@ function Resolve-DriveRoot {
     return $found
 }
 
+function Read-FileStart([string]$Path, [long]$Count) {
+    # The first $Count bytes. Shared read, so a chat that is open in Claude Code can still be read.
+    $buf = New-Object byte[] ([int]$Count)
+    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $read = 0
+        while ($read -lt $Count) {
+            $r = $fs.Read($buf, $read, [int]$Count - $read)
+            if ($r -le 0) { break }
+            $read += $r
+        }
+    } finally { $fs.Dispose() }
+    return , $buf
+}
+
 function Get-SyncState([string]$From, [string]$To) {
-    # missing = not at destination; same = identical size; newer/older = which side changed last
+    # Compares what is inside the two copies, not file times (an open chat keeps getting a new time).
+    # A chat file only grows, so when one copy is the start of the other, the longer one is ahead.
+    #   missing  = not at destination        same  = identical
+    #   newer    = From is ahead             older = To is ahead
+    #   diverged = continued on both computers since they last matched
     if (-not (Test-Path -LiteralPath $To)) { return 'missing' }
-    $a = Get-Item -LiteralPath $From; $b = Get-Item -LiteralPath $To
-    if ($a.Length -eq $b.Length) { return 'same' }
-    if ($a.LastWriteTimeUtc -gt $b.LastWriteTimeUtc) { return 'newer' }
+    $a = (Get-Item -LiteralPath $From).Length; $b = (Get-Item -LiteralPath $To).Length
+    $n = [Math]::Min($a, $b)
+    $sa = Read-FileStart $From $n; $sb = Read-FileStart $To $n
+    if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$sa, [byte[]]$sb)) { return 'diverged' }
+    if ($a -eq $b) { return 'same' }
+    if ($a -gt $b) { return 'newer' }
     return 'older'
+}
+
+function Save-ChatBackup([string]$Id, [string]$Dir, [string]$Label) {
+    # Keeps a copy outside the projects folder, so it doesn't show up as a second chat.
+    $dest = Join-Path $ClaudeHome ('chat-sync-backups\{0}\{1}' -f (Get-Date -Format 'yyyy-MM-dd_HHmmss'), $Label)
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Copy-Chat $Id $Dir $dest
+    return $dest
 }
 
 function Copy-Chat([string]$Id, [string]$FromDir, [string]$ToDir) {
@@ -225,6 +256,7 @@ function Update-SharedChats([string]$DriveChats) {
         $line = '  {0,-16} {1}' -f (Split-Path -Leaf $df.DirectoryName), (Get-ChatInfo $lf.FullName).Title
         if ($state -eq 'newer') { Copy-Chat $df.BaseName $lf.DirectoryName $df.DirectoryName; $updated += $line }
         elseif ($state -eq 'older') { $pullFirst += $line }
+        elseif ($state -eq 'diverged') { $pullFirst += ($line + '   (continued on both computers)') }
     }
     Write-Host ''
     if ($updated) {
@@ -300,6 +332,7 @@ function Invoke-PushProject {
             'same'    { $tag = '[on Drive]';                         $color = 'DarkGray' }
             'newer'   { $tag = '[on Drive - will update]';           $color = 'Green' }
             'older'   { $tag = '[Drive copy is newer - pull first]'; $color = 'Yellow' }
+            'diverged' { $tag = '[continued on both computers - pull first]'; $color = 'Yellow' }
         }
         Write-Host ('  {0,2}) {1:dd MMM HH:mm}  {2,8}  {3}  {4}' -f $i, $c.LastWriteTime, (Format-Size $c.Length), $info.Title, $tag) -ForegroundColor $color
         $rows += [pscustomobject]@{ N = $i; Id = $id; State = $state; Title = $info.Title }
@@ -320,7 +353,7 @@ function Invoke-PushProject {
     if ($Pick -and $Pick.Trim() -ne 'none') {
         foreach ($n in (ConvertFrom-Pick $Pick $rows.Count)) {
             $r = $rows[$n - 1]
-            if ($r.State -eq 'older') {
+            if ($r.State -eq 'older' -or $r.State -eq 'diverged') {
                 Write-Host "  Skipped $n) $($r.Title): Drive has a newer copy. Run pull first." -ForegroundColor Yellow
                 continue
             }
@@ -368,6 +401,27 @@ function Invoke-Pull {
             'newer'   { Copy-Chat $id $driveDir $local.Dir; $got += "  Updated: $title" }
             'older'   { $newerHere += "  Kept this laptop's newer copy: $title (push it to update Drive)" }
             'same'    { $same++ }
+            'diverged' {
+                $lf = Get-Item -LiteralPath (Join-Path $local.Dir $c.Name)
+                Write-Host ''
+                Write-Host "'$title' was continued on both computers. Only one copy can be kept:" -ForegroundColor Yellow
+                Write-Host ('    Drive:        {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $c.Length), $c.LastWriteTime)
+                Write-Host ('    This laptop:  {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $lf.Length), $lf.LastWriteTime)
+                $openMins = ((Get-Date) - $lf.LastWriteTime).TotalMinutes
+                if ($openMins -lt 10) {
+                    Write-Host ('    This chat changed {0:N0} min ago here: if it is open in Claude Code, close it first,' -f $openMins) -ForegroundColor Yellow
+                    Write-Host '    or it keeps writing to the old copy.' -ForegroundColor Yellow
+                }
+                if ($UseDrive) { $ans = 'y' }
+                else { $ans = (Read-Host "  Replace this laptop's copy with the Drive copy? Yours is backed up first. (y/N)").Trim() }
+                if ($ans -match '^(y|yes)$') {
+                    $bk = Save-ChatBackup $id $local.Dir $local.Label
+                    Copy-Chat $id $driveDir $local.Dir
+                    $got += "  Replaced: $title (this laptop's copy saved in $bk)"
+                } else {
+                    $newerHere += "  Kept this laptop's copy: $title (continued on both computers)"
+                }
+            }
         }
     }
 

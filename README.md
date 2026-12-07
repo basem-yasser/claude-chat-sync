@@ -93,7 +93,7 @@ Then run `claude --resume` in the project folder, or reload VS Code, to see the 
 | Get the latest on the other computer | Pull there |
 
 > [!IMPORTANT]
-> **Don't continue the same chat on two computers at the same time.** Finish on one, push, let Drive sync, then pull on the other. Two copies that both grew can't be merged, so the tool keeps each computer's newer copy and tells you.
+> **Don't continue the same chat on two computers at the same time.** Finish on one, push, let Drive sync, then pull on the other. Two copies that both grew can't be merged. If it happens anyway, Pull spots it, shows both copies, and asks whether to take the Drive copy. If you say yes, it backs up this computer's copy first, so nothing is lost.
 
 ### What gets copied
 
@@ -103,8 +103,9 @@ Then run `claude --resume` in the project folder, or reload VS Code, to see the 
 | The same on both sides | Skipped | Skipped |
 | Newer on this computer | Drive copy updated | Kept; you're told to push it |
 | Newer on Drive | Skipped; you're told to pull first | Updated |
+| Continued on both computers | Skipped; you're told to pull first | You're asked. Yes: this computer's copy is backed up to `~/.claude/chat-sync-backups`, then replaced by the Drive copy. No: kept as it is |
 
-A chat file only ever grows, so "newer" means a different size and a later change time.
+A chat file only ever grows. So the tool compares what's inside the two copies: if one is the start of the other, the longer one is newer; if neither is, the chat was continued on both computers.
 
 ## Command line
 
@@ -132,6 +133,7 @@ bash claude-chats-sync.sh push --drive ~/Dropbox
 | `-Project` | `--project` | Work on this project's chats only. If left out, the current folder is used when Claude Code has chats for it; otherwise push updates all your shared chats and pull shows a menu. |
 | `-DriveRoot` | `--drive` | The synced folder to use. Found on its own where possible, and remembered in `~/.claude/chat-sync-drive.txt`. |
 | `-Pick` | `--pick` | Push only: chat numbers to add, like `1,3` or `2-4`, or `none`. |
+| `-UseDrive` | `--use-drive` | Pull only: when a chat was continued on both computers, take the Drive copy without asking. This computer's copy is still backed up first. |
 
 On Windows, if PowerShell says running scripts is disabled, use the `.cmd` files, or run `powershell -ExecutionPolicy Bypass -File .\claude-chats-sync.ps1 push`. Either way the bypass applies to this one run only.
 
@@ -176,6 +178,15 @@ That chat was continued on your other computer. Pull first to get that version, 
 </details>
 
 <details>
+<summary><b>"Continued on both computers"</b></summary>
+
+You kept talking in the same chat on both computers without pulling in between, so there are now two different versions. Close that chat in Claude Code, then run Pull:
+
+- Answer **y** to keep the Drive version. This computer's version is saved first in `~/.claude/chat-sync-backups/<date>/`, so you can still open it there.
+- Answer **n** to keep this computer's version as it is. The Drive copy stays unchanged.
+</details>
+
+<details>
 <summary><b>Linux: the pull doesn't see what I pushed</b></summary>
 
 Check that rclone is still mounted (`ls ~/gdrive`), and give it a minute: an rclone mount checks Google for changes about once a minute. Remounting picks them up at once.
@@ -195,7 +206,7 @@ They're plain files. Delete them from `~/.claude/projects/<that project's folder
 
 ## Limits
 
-- It copies whole chats; it doesn't merge two copies that were continued separately.
+- It copies whole chats; it doesn't merge two copies that were continued separately. It asks which one to keep, and backs up the other.
 - It moves the conversation, not your setup: skills, plugins and settings stay on each computer.
 - Tested on Windows 11 and Ubuntu, including chats going between the two. The macOS path uses the same script and only standard tools, but hasn't been tried on a real Mac yet: reports are welcome.
 

@@ -9,7 +9,7 @@
 # Layout:  <Drive>/claude-chats/<project folder name>/<chat id>.jsonl   (same as the Windows version,
 #          so chats can move between Windows, Linux and macOS)
 #
-# Usage:   bash claude-chats-sync.sh push|pull [--project DIR] [--drive DIR] [--pick "1,3"]
+# Usage:   bash claude-chats-sync.sh push|pull [--project DIR] [--drive DIR] [--pick "1,3"] [--use-drive]
 #
 # Needs only bash 3.2+ and standard tools (sed, grep, awk, stat, date, cp): Linux, macOS, Git Bash.
 
@@ -38,6 +38,8 @@ Usage: bash claude-chats-sync.sh push|pull [options]
   --project DIR      The project's code folder (default: this folder, or a menu).
   --drive DIR        The synced folder to use, e.g. ~/gdrive (found and remembered otherwise).
   --pick "1,3"       push only: chat numbers to add, e.g. "1,3" or "2-4", or "none".
+  --use-drive        pull only: when a chat was continued on both computers, take the
+                     Drive copy without asking (this computer's copy is backed up first).
 EOF
 }
 
@@ -182,10 +184,26 @@ resolve_drive_root() {
     echo "${C_DIM}Using synced folder: $DRIVE_ROOT${C_OFF}"
 }
 
-sync_state() {  # missing = not at destination; same = identical size; newer/older = which side changed last
+sync_state() {
+    # Compares what is inside the two copies, not file times (an open chat keeps getting a new time).
+    # A chat file only grows, so when one copy is the start of the other, the longer one is ahead.
+    #   missing  = not at destination        same  = identical
+    #   newer    = $1 is ahead               older = $2 is ahead
+    #   diverged = continued on both computers since they last matched
     if [ ! -f "$2" ]; then echo missing; return; fi
-    if [ "$(fsize "$1")" = "$(fsize "$2")" ]; then echo same; return; fi
-    if [ "$(mtime "$1")" -gt "$(mtime "$2")" ]; then echo newer; else echo older; fi
+    local a b n
+    a=$(fsize "$1"); b=$(fsize "$2")
+    if [ "$a" -lt "$b" ]; then n=$a; else n=$b; fi
+    if ! cmp -s <(head -c "$n" "$1") <(head -c "$n" "$2"); then echo diverged; return; fi
+    if [ "$a" -eq "$b" ]; then echo same
+    elif [ "$a" -gt "$b" ]; then echo newer
+    else echo older; fi
+}
+
+save_chat_backup() {  # id, folder, label: keeps a copy outside the projects folder (not shown as a chat)
+    BACKUP_DIR="$CLAUDE_HOME/chat-sync-backups/$(date '+%Y-%m-%d_%H%M%S')/$3"
+    mkdir -p "$BACKUP_DIR" || die "Could not create $BACKUP_DIR"
+    copy_chat "$1" "$2" "$BACKUP_DIR"
 }
 
 copy_chat() {  # id, from folder, to folder
@@ -244,6 +262,7 @@ update_shared_chats() {  # sends every chat already on Drive that was continued 
             case "$st" in
                 newer) copy_chat "$id" "$(dirname "$lf")" "${pd%/}"; updated="$updated$line$nl" ;;
                 older) pull_first="$pull_first$line$nl" ;;
+                diverged) pull_first="$pull_first$line   (continued on both computers)$nl" ;;
             esac
         done
     done
@@ -316,6 +335,7 @@ do_push_project() {
             same)    tag="[on Drive]";                         col="$C_DIM" ;;
             newer)   tag="[on Drive - will update]";           col="$C_GREEN" ;;
             older)   tag="[Drive copy is newer - pull first]"; col="$C_YELLOW" ;;
+            diverged) tag="[continued on both computers - pull first]"; col="$C_YELLOW" ;;
         esac
         printf '%s  %2d) %s  %8s  %s  %s%s\n' "$col" "$n" "$(fmt_time "$(mtime "$p")")" \
             "$(fmt_size "$(fsize "$p")")" "$title" "$tag" "$C_OFF"
@@ -339,7 +359,7 @@ do_push_project() {
     if [ -n "$PICK" ] && [ "$PICK" != "none" ]; then
         parse_pick "$PICK" "$n"
         for i in $PICKED; do
-            if [ "${states[$i]}" = "older" ]; then
+            if [ "${states[$i]}" = "older" ] || [ "${states[$i]}" = "diverged" ]; then
                 echo "${C_YELLOW}  Skipped $i) ${titles[$i]}: Drive has a newer copy. Run pull first.${C_OFF}"
             elif [ "${states[$i]}" = "missing" ]; then
                 copy_chat "${ids[$i]}" "$LOCAL_DIR" "$drive_dir"
@@ -396,6 +416,7 @@ do_pull() {
             newer)   copy_chat "$id" "$drive_dir" "$LOCAL_DIR"; got[${#got[@]}]="  Updated: $title" ;;
             older)   newer_here[${#newer_here[@]}]="  Kept this computer's newer copy: $title (push it to update Drive)" ;;
             same)    same=$((same + 1)) ;;
+            diverged) resolve_diverged "$id" "$drive_dir" "$title" ;;
         esac
     done
 
@@ -411,14 +432,40 @@ do_pull() {
     fi
 }
 
+resolve_diverged() {  # id, drive folder, title: the chat was continued on both computers
+    local id="$1" dd="$2" title="$3" df lf mins ans
+    df="$dd/$id.jsonl"; lf="$LOCAL_DIR/$id.jsonl"
+    echo
+    echo "${C_YELLOW}'$title' was continued on both computers. Only one copy can be kept:${C_OFF}"
+    printf '    Drive:          %8s, last changed %s\n' "$(fmt_size "$(fsize "$df")")" "$(fmt_time "$(mtime "$df")")"
+    printf '    This computer:  %8s, last changed %s\n' "$(fmt_size "$(fsize "$lf")")" "$(fmt_time "$(mtime "$lf")")"
+    mins=$(( ($(date +%s) - $(mtime "$lf")) / 60 ))
+    if [ "$mins" -lt 10 ]; then
+        echo "${C_YELLOW}    This chat changed $mins min ago here: if it is open in Claude Code, close it first,${C_OFF}"
+        echo "${C_YELLOW}    or it keeps writing to the old copy.${C_OFF}"
+    fi
+    if [ "$USE_DRIVE" -eq 1 ]; then ans=y
+    else read -r -p "  Replace this computer's copy with the Drive copy? Yours is backed up first. (y/N) " ans || ans=""; fi
+    case "$ans" in
+        y|Y|yes|YES|Yes)
+            save_chat_backup "$id" "$LOCAL_DIR" "$LOCAL_LABEL"
+            copy_chat "$id" "$dd" "$LOCAL_DIR"
+            got[${#got[@]}]="  Replaced: $title (this computer's copy saved in $BACKUP_DIR)" ;;
+        *)
+            newer_here[${#newer_here[@]}]="  Kept this computer's copy: $title (continued on both computers)" ;;
+    esac
+}
+
 # ---------- main ----------
 
+USE_DRIVE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         push|pull)    ACTION="$1" ;;
         --project|-p) PROJECT="$2"; shift ;;
         --drive|-d)   DRIVE_ROOT="$2"; shift ;;
         --pick)       PICK="$2"; PICK_SET=1; shift ;;
+        --use-drive)  USE_DRIVE=1 ;;
         -h|--help)    usage; exit 0 ;;
         *)            usage >&2; die "Unknown option: $1" ;;
     esac
