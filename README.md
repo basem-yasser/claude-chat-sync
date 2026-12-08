@@ -52,7 +52,7 @@ Keep the tool itself **in your Drive** (extract the zip into `My Drive`), and bo
 
 1. **Get the tool, into your Drive.** Download **[claude-chat-sync.zip](https://github.com/basem-yasser/claude-chat-sync/releases/latest/download/claude-chat-sync.zip)**, right-click it → **Extract All…** → **Browse** → choose **`G:\My Drive`** → **Extract**. You now have `G:\My Drive\claude-chat-sync`, and Google Drive puts it on your other computer too. If Windows later says "Windows protected your PC", click **More info → Run anyway**.
 2. **Push.** Open `G:\My Drive\claude-chat-sync` and double-click **`Push chats to Drive.cmd`**. The first time, pick the project and type the numbers of the chats to share, like `1,3` or `2-4`. After that, Push updates every chat you've shared and shows which ones changed; press **Enter** to finish, or type **y** to share a new chat. Wait until the Google Drive icon in the taskbar says everything is synced.
-3. **Pull on the other computer.** Open **`G:\My Drive\claude-chat-sync`** there and double-click **`Pull chats from Drive.cmd`**. Pick the project; if that computer has no Claude Code chats for it yet, choose `0` and type the folder where the project lives there.
+3. **Pull on the other computer.** Open **`G:\My Drive\claude-chat-sync`** there and double-click **`Pull chats from Drive.cmd`**. It brings **every** shared project, with no questions for projects that computer already has. For a project that's new there, it asks once where to put it: type the folder, press **Enter** to skip it this time, or type **n** to never be asked about it.
 4. **Open them.** In VS Code, press `Ctrl+Shift+P` and run **Developer: Reload Window**; the chats are in **Past Conversations**. In a terminal, `claude --resume` lists them.
 
 ## Quick start: Linux and macOS
@@ -90,7 +90,7 @@ Then run `claude --resume` in the project folder, or reload VS Code, to see the 
 |---|---|
 | Send what you did today | Push. Every shared chat you continued is updated, no questions asked |
 | Share another chat | Push, type **y**, then pick the project and the chat |
-| Get the latest on the other computer | Pull there |
+| Get the latest on the other computer | Pull there. Every shared project comes along; new ones ask where to go |
 
 > [!IMPORTANT]
 > **Don't continue the same chat on two computers at the same time.** Finish on one, push, let Drive sync, then pull on the other. Two copies that both grew can't be merged. If it happens anyway, Pull spots it, shows both copies, and asks whether to take the Drive copy. If you say yes, it backs up this computer's copy first, so nothing is lost.
@@ -130,7 +130,7 @@ bash claude-chats-sync.sh push --drive ~/Dropbox
 | Windows | Linux / macOS | What it does |
 |---|---|---|
 | `push` / `pull` | `push` / `pull` | Send chats to Drive, or bring them from Drive. Asked for if left out. |
-| `-Project` | `--project` | Work on this project's chats only. If left out, the current folder is used when Claude Code has chats for it; otherwise push updates all your shared chats and pull shows a menu. |
+| `-Project` | `--project` | Work on this project's chats only. If left out, the current folder is used when Claude Code has chats for it; otherwise push updates all your shared chats and pull brings every shared project. |
 | `-DriveRoot` | `--drive` | The synced folder to use. Found on its own where possible, and remembered in `~/.claude/chat-sync-drive.txt`. |
 | `-Pick` | `--pick` | Push only: chat numbers to add, like `1,3` or `2-4`, or `none`. |
 | `-UseDrive` | `--use-drive` | Pull only: when a chat was continued on both computers, take the Drive copy without asking. This computer's copy is still backed up first. |
@@ -145,6 +145,7 @@ On Windows, if PowerShell says running scripts is disabled, use the `.cmd` files
 | Shared chats | `My Drive/claude-chats/<project folder name>/` |
 | The tool, for your other computer | `My Drive/claude-chats/_sync-tool/` |
 | Which Drive folder to use | `~/.claude/chat-sync-drive.txt` |
+| Projects Pull never asks about (you answered **n**) | `~/.claude/chat-sync-skip.txt`, one name per line; delete a line to be asked again |
 
 Projects are matched by **folder name**, so `C:\code\my-app` on Windows and `~/work/my-app` on Linux share their chats. The other side of that: two different projects with the same folder name would share too.
 

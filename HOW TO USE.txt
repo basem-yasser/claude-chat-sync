@@ -40,9 +40,12 @@ When you finish working on a computer:
 
 When you start working on the other computer:
   1. Double-click  "Pull chats from Drive.cmd"
-  2. Type the number of your project and press Enter.
-     New to this computer? Type 0, then the folder where the project is on this computer.
-  3. In VS Code press Ctrl+Shift+P and run "Developer: Reload Window".
+     It brings every shared project, with no questions for projects this computer already has.
+  2. A project that is new on this computer? Pull asks where to put it:
+       type the folder (like  D:\projects\boms ) and press Enter,
+       or just press Enter to skip it this time,
+       or type  n  if you never want it on this computer.
+  3. In VS Code open that project's folder, press Ctrl+Shift+P and run "Developer: Reload Window".
      Your chats are now in Past Conversations.
 
 If Windows says "Windows protected your PC": click "More info", then "Run anyway".

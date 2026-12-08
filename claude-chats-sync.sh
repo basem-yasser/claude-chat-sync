@@ -16,6 +16,7 @@
 CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 CLAUDE_PROJECTS="$CLAUDE_HOME/projects"
 CONFIG_FILE="$CLAUDE_HOME/chat-sync-drive.txt"
+SKIP_FILE="$CLAUDE_HOME/chat-sync-skip.txt"   # Drive projects pull should never ask about
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 ACTION=""; PROJECT=""; DRIVE_ROOT=""; PICK=""; PICK_SET=0
@@ -381,7 +382,117 @@ do_push_project() {
 
 # ---------- pull ----------
 
+sync_project_from_drive() {  # drive project folder -> LOCAL_DIR; adds to PULL_GOT / PULL_NEWER, counts PULL_SAME
+    local dd="$1" name f id st title what
+    name=$(basename "$dd")
+    for f in $(list_chats "$dd"); do
+        id="${f%.jsonl}"
+        st=$(sync_state "$dd/$f" "$LOCAL_DIR/$f")
+        title=$(chat_title "$dd/$f")
+        what=$(printf '%-16s %s' "$name" "$title")
+        case "$st" in
+            missing)  copy_chat "$id" "$dd" "$LOCAL_DIR"; PULL_GOT[${#PULL_GOT[@]}]="  New:      $what" ;;
+            newer)    copy_chat "$id" "$dd" "$LOCAL_DIR"; PULL_GOT[${#PULL_GOT[@]}]="  Updated:  $what" ;;
+            older)    PULL_NEWER[${#PULL_NEWER[@]}]="  Kept this computer's newer copy: $what (push it to update Drive)" ;;
+            same)     PULL_SAME=$((PULL_SAME + 1)) ;;
+            diverged) resolve_diverged "$id" "$dd" "$title" "$what" ;;
+        esac
+    done
+}
+
+write_pull_result() {
+    local f
+    echo
+    for f in "${PULL_GOT[@]}";   do echo "${C_GREEN}$f${C_OFF}"; done
+    for f in "${PULL_NEWER[@]}"; do echo "${C_YELLOW}$f${C_OFF}"; done
+    if [ "${#PULL_GOT[@]}" -eq 0 ]; then echo "  Nothing new on Drive."; fi
+    if [ "$PULL_SAME" -gt 0 ]; then echo "${C_DIM}  $PULL_SAME chat(s) already up to date.${C_OFF}"; fi
+}
+
+load_local_projects() {  # LP_DIRS / LP_PATHS: every project on this computer and the path it belongs to
+    local name d
+    LP_DIRS=(); LP_PATHS=(); LP_N=0
+    for name in $(ls -1 "$CLAUDE_PROJECTS" 2>/dev/null); do
+        d="$CLAUDE_PROJECTS/$name"
+        if [ ! -d "$d" ]; then continue; fi
+        project_path_for_dir "$d"
+        LP_DIRS[$LP_N]="$d"; LP_PATHS[$LP_N]="$PP_PATH"; LP_N=$((LP_N + 1))
+    done
+}
+
+find_local_for_drive_project() {  # sets LOCAL_DIR / LOCAL_PATH / LOCAL_LABEL; fails if the project is new here
+    local dp="$1" name f lf i hits=0 hit=-1 cwd
+    name=$(basename "$dp")
+    # 1. One of its chats is already here: use that folder.
+    for f in $(list_chats "$dp"); do
+        lf=$(local_chat_file "${f%.jsonl}")
+        if [ -n "$lf" ]; then
+            LOCAL_DIR=$(dirname "$lf"); LOCAL_LABEL="$name"; LOCAL_PATH="$LOCAL_DIR"
+            i=0; while [ "$i" -lt "$LP_N" ]; do
+                if [ "${LP_DIRS[$i]}" = "$LOCAL_DIR" ] && [ -n "${LP_PATHS[$i]}" ]; then LOCAL_PATH="${LP_PATHS[$i]}"; fi
+                i=$((i + 1))
+            done
+            return 0
+        fi
+    done
+    # 2. Exactly one project here has the same folder name.
+    i=0; while [ "$i" -lt "$LP_N" ]; do
+        if [ -n "${LP_PATHS[$i]}" ] && [ "$(lower "$(leaf "${LP_PATHS[$i]}")")" = "$(lower "$name")" ]; then
+            hits=$((hits + 1)); hit=$i
+        fi
+        i=$((i + 1))
+    done
+    if [ "$hits" -eq 1 ]; then LOCAL_DIR="${LP_DIRS[$hit]}"; LOCAL_PATH="${LP_PATHS[$hit]}"; LOCAL_LABEL="$name"; return 0; fi
+    # 3. The folder it came from on the other computer exists here too.
+    cwd=$(chat_cwd "$dp/$(list_chats "$dp" | head -n 1)")
+    case "$cwd" in /*) if [ -d "$cwd" ]; then set_local_project "$cwd"; LOCAL_LABEL="$name"; return 0; fi ;; esac
+    return 1
+}
+
 do_pull() {
+    # With a project (given, or run from inside one): that project only. Otherwise: everything on Drive.
+    if [ -n "$PROJECT" ] || inside_project; then do_pull_project; return; fi
+
+    resolve_drive_root
+    local drive_chats="$DRIVE_ROOT/claude-chats" dp name n from ans found=0 not_now=""
+    PULL_GOT=(); PULL_NEWER=(); PULL_SAME=0
+    load_local_projects
+    for dp in "$drive_chats"/*/; do
+        dp="${dp%/}"; name=$(basename "$dp")
+        if [ "$name" = "_sync-tool" ] || [ ! -d "$dp" ]; then continue; fi
+        n=$(list_chats "$dp" | wc -l | tr -d ' ')
+        if [ "$n" -eq 0 ]; then continue; fi
+        found=1
+        if ! find_local_for_drive_project "$dp"; then
+            if [ -f "$SKIP_FILE" ] && grep -qxF "$name" "$SKIP_FILE"; then continue; fi
+            from=$(chat_cwd "$dp/$(list_chats "$dp" | head -n 1)")
+            echo
+            echo "${C_CYAN}New on Drive: $name  ($n chat(s), from $from on the other computer)${C_OFF}"
+            read -r -p "  Folder for it on this computer (Enter = not now, n = never ask again): " ans || ans=""
+            ans="${ans%\"}"; ans="${ans#\"}"
+            case "$ans" in
+                "") not_now="$not_now${not_now:+, }$name"; continue ;;
+                n|N|no|never)
+                    mkdir -p "$CLAUDE_HOME" && echo "$name" >> "$SKIP_FILE"
+                    echo "${C_DIM}  OK, won't ask about $name again. (To undo, delete $SKIP_FILE)${C_OFF}"
+                    continue ;;
+            esac
+            mkdir -p "$(abs_path "$ans")" || die "Could not create $ans"   # so VS Code can open it
+            set_local_project "$ans"; LOCAL_LABEL="$name"
+        fi
+        sync_project_from_drive "$dp"
+    done
+    if [ "$found" -eq 0 ]; then die "No chats on Drive yet ($drive_chats). Push from the other computer first."; fi
+
+    write_pull_result
+    if [ -n "$not_now" ]; then echo "${C_DIM}  Not pulled this time: $not_now${C_OFF}"; fi
+    if [ "${#PULL_GOT[@]}" -gt 0 ]; then
+        echo
+        echo "Run 'claude --resume' in the project folder, or reload VS Code, to see them."
+    fi
+}
+
+do_pull_project() {
     resolve_local_project
     resolve_drive_root
     local drive_chats="$DRIVE_ROOT/claude-chats"
@@ -405,38 +516,21 @@ do_pull() {
         drive_dir="$drive_chats/${choices[$ans]}"
     fi
 
-    local f id st title same=0
-    local -a got newer_here
-    for f in $(list_chats "$drive_dir"); do
-        id="${f%.jsonl}"
-        st=$(sync_state "$drive_dir/$f" "$LOCAL_DIR/$f")
-        title=$(chat_title "$drive_dir/$f")
-        case "$st" in
-            missing) copy_chat "$id" "$drive_dir" "$LOCAL_DIR"; got[${#got[@]}]="  New:     $title" ;;
-            newer)   copy_chat "$id" "$drive_dir" "$LOCAL_DIR"; got[${#got[@]}]="  Updated: $title" ;;
-            older)   newer_here[${#newer_here[@]}]="  Kept this computer's newer copy: $title (push it to update Drive)" ;;
-            same)    same=$((same + 1)) ;;
-            diverged) resolve_diverged "$id" "$drive_dir" "$title" ;;
-        esac
-    done
-
-    echo
-    for f in "${got[@]}";        do echo "${C_GREEN}$f${C_OFF}"; done
-    for f in "${newer_here[@]}"; do echo "${C_YELLOW}$f${C_OFF}"; done
-    if [ "${#got[@]}" -eq 0 ]; then echo "  Nothing new on Drive."; fi
-    if [ "$same" -gt 0 ]; then echo "${C_DIM}  $same chat(s) already up to date.${C_OFF}"; fi
+    PULL_GOT=(); PULL_NEWER=(); PULL_SAME=0
+    sync_project_from_drive "$drive_dir"
+    write_pull_result
     echo
     echo "Chats are in: $LOCAL_DIR"
-    if [ "${#got[@]}" -gt 0 ]; then
+    if [ "${#PULL_GOT[@]}" -gt 0 ]; then
         echo "Run 'claude --resume' in the project folder, or reload VS Code, to see them."
     fi
 }
 
-resolve_diverged() {  # id, drive folder, title: the chat was continued on both computers
-    local id="$1" dd="$2" title="$3" df lf mins ans
+resolve_diverged() {  # id, drive folder, title, line: the chat was continued on both computers
+    local id="$1" dd="$2" title="$3" what="$4" df lf mins ans
     df="$dd/$id.jsonl"; lf="$LOCAL_DIR/$id.jsonl"
     echo
-    echo "${C_YELLOW}'$title' was continued on both computers. Only one copy can be kept:${C_OFF}"
+    echo "${C_YELLOW}'$title' ($(basename "$dd")) was continued on both computers. Only one copy can be kept:${C_OFF}"
     printf '    Drive:          %8s, last changed %s\n' "$(fmt_size "$(fsize "$df")")" "$(fmt_time "$(mtime "$df")")"
     printf '    This computer:  %8s, last changed %s\n' "$(fmt_size "$(fsize "$lf")")" "$(fmt_time "$(mtime "$lf")")"
     mins=$(( ($(date +%s) - $(mtime "$lf")) / 60 ))
@@ -450,9 +544,9 @@ resolve_diverged() {  # id, drive folder, title: the chat was continued on both 
         y|Y|yes|YES|Yes)
             save_chat_backup "$id" "$LOCAL_DIR" "$LOCAL_LABEL"
             copy_chat "$id" "$dd" "$LOCAL_DIR"
-            got[${#got[@]}]="  Replaced: $title (this computer's copy saved in $BACKUP_DIR)" ;;
+            PULL_GOT[${#PULL_GOT[@]}]="  Replaced: $what (this computer's copy saved in $BACKUP_DIR)" ;;
         *)
-            newer_here[${#newer_here[@]}]="  Kept this computer's copy: $title (continued on both computers)" ;;
+            PULL_NEWER[${#PULL_NEWER[@]}]="  Kept this computer's copy: $what (continued on both computers)" ;;
     esac
 }
 
