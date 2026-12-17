@@ -82,11 +82,12 @@ ONE RULE
 Don't continue the same chat on two computers at the same time.
 Finish on one, push, wait for Drive, then pull on the other.
 
-If it happens anyway, Pull says the chat was "continued on both computers"
-and asks whether to take the Drive copy. Close that chat in Claude Code first.
-  y = your copy is saved in  .claude\chat-sync-backups  (in your user folder),
-      then replaced by the Drive copy.
-  n = your copy stays as it is.
+If it happens anyway, the tool says the chat was "continued on both computers".
+Only one copy can be kept. Close that chat in Claude Code first, then:
+  To keep the copy on DRIVE (from the other computer):  run Pull, answer y.
+  To keep THIS computer's copy:                         run Push, answer y.
+The copy you don't keep is saved first in  .claude\chat-sync-backups
+(in your user folder). Answer n to leave both copies as they are.
 
 
 PRIVACY

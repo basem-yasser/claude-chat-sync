@@ -240,6 +240,23 @@ function Get-LocalChatIndex {
     return $index
 }
 
+function Send-DivergedChat([string]$Id, [string]$LocalDir, [string]$DriveDir, [string]$Title) {
+    # The chat was continued on both computers: offer to replace Drive's copy with this laptop's.
+    # Returns where Drive's copy was backed up, or $null when the answer is no.
+    $name = Split-Path -Leaf $DriveDir
+    $df = Get-Item -LiteralPath (Join-Path $DriveDir "$Id.jsonl")
+    $lf = Get-Item -LiteralPath (Join-Path $LocalDir "$Id.jsonl")
+    Write-Host ''
+    Write-Host "'$Title' ($name) was continued on both computers. Only one copy can be kept:" -ForegroundColor Yellow
+    Write-Host ('    Drive:        {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $df.Length), $df.LastWriteTime)
+    Write-Host ('    This laptop:  {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $lf.Length), $lf.LastWriteTime)
+    $ans = ([string](Read-Host "  Replace the Drive copy with this laptop's? Drive's copy is backed up first. (y/N)")).Trim()
+    if ($ans -notmatch '^(y|yes)$') { return $null }
+    $bk = Save-ChatBackup $Id $DriveDir "$name-drive-copy"
+    Copy-Chat $Id $LocalDir $DriveDir
+    return $bk
+}
+
 function Update-SharedChats([string]$DriveChats) {
     # Sends every chat already on Drive that was continued on this computer. Returns $false if nothing is shared yet.
     $driveFiles = @(Get-ChildItem -LiteralPath $DriveChats -Directory -ErrorAction SilentlyContinue |
@@ -254,10 +271,15 @@ function Update-SharedChats([string]$DriveChats) {
         $lf = $index[$df.BaseName]
         if (-not $lf) { continue }   # only on the other computer
         $state = Get-SyncState $lf.FullName $df.FullName
-        $line = '  {0,-16} {1}' -f (Split-Path -Leaf $df.DirectoryName), (Get-ChatInfo $lf.FullName).Title
+        $title = (Get-ChatInfo $lf.FullName).Title
+        $line = '  {0,-16} {1}' -f (Split-Path -Leaf $df.DirectoryName), $title
         if ($state -eq 'newer') { Copy-Chat $df.BaseName $lf.DirectoryName $df.DirectoryName; $updated += $line }
         elseif ($state -eq 'older') { $pullFirst += $line }
-        elseif ($state -eq 'diverged') { $pullFirst += ($line + '   (continued on both computers)') }
+        elseif ($state -eq 'diverged') {
+            $bk = Send-DivergedChat $df.BaseName $lf.DirectoryName $df.DirectoryName $title
+            if ($bk) { $updated += ($line + "   (Drive's old copy saved in $bk)") }
+            else { $pullFirst += ($line + '   (continued on both computers)') }
+        }
     }
     Write-Host ''
     if ($updated) {
@@ -333,7 +355,7 @@ function Invoke-PushProject {
             'same'    { $tag = '[on Drive]';                         $color = 'DarkGray' }
             'newer'   { $tag = '[on Drive - will update]';           $color = 'Green' }
             'older'   { $tag = '[Drive copy is newer - pull first]'; $color = 'Yellow' }
-            'diverged' { $tag = '[continued on both computers - pull first]'; $color = 'Yellow' }
+            'diverged' { $tag = '[continued on both computers]';      $color = 'Yellow' }
         }
         Write-Host ('  {0,2}) {1:dd MMM HH:mm}  {2,8}  {3}  {4}' -f $i, $c.LastWriteTime, (Format-Size $c.Length), $info.Title, $tag) -ForegroundColor $color
         $rows += [pscustomobject]@{ N = $i; Id = $id; State = $state; Title = $info.Title }
@@ -343,7 +365,11 @@ function Invoke-PushProject {
     $updated = @()
     foreach ($r in ($rows | Where-Object { $_.State -eq 'newer' })) {
         Copy-Chat $r.Id $local.Dir $driveDir
-        $updated += $r
+        $updated += $r.Title
+    }
+    foreach ($r in ($rows | Where-Object { $_.State -eq 'diverged' })) {
+        $bk = Send-DivergedChat $r.Id $local.Dir $driveDir $r.Title
+        if ($bk) { $updated += "$($r.Title)   (Drive's old copy saved in $bk)" }
     }
 
     Write-Host ''
@@ -354,7 +380,7 @@ function Invoke-PushProject {
     if ($Pick -and $Pick.Trim() -ne 'none') {
         foreach ($n in (ConvertFrom-Pick $Pick $rows.Count)) {
             $r = $rows[$n - 1]
-            if ($r.State -eq 'older' -or $r.State -eq 'diverged') {
+            if ($r.State -eq 'older') {
                 Write-Host "  Skipped $n) $($r.Title): Drive has a newer copy. Run pull first." -ForegroundColor Yellow
                 continue
             }
@@ -366,7 +392,7 @@ function Invoke-PushProject {
 
     Write-Host ''
     foreach ($r in $added)   { Write-Host "  Added:   $($r.Title)" -ForegroundColor Green }
-    foreach ($r in $updated) { Write-Host "  Updated: $($r.Title)" -ForegroundColor Green }
+    foreach ($t in $updated) { Write-Host "  Updated: $t" -ForegroundColor Green }
     if (-not $added -and -not $updated) { Write-Host '  Nothing new to send.' }
     Write-Host ''
     Write-Host "Drive folder: $driveDir"
@@ -406,7 +432,7 @@ function Sync-ProjectFromDrive([string]$DriveDir, $Local, [hashtable]$Result) {
                     Copy-Chat $id $DriveDir $Local.Dir
                     $Result.Got += "  Replaced: $what (this laptop's copy saved in $bk)"
                 } else {
-                    $Result.NewerHere += "  Kept this laptop's copy: $what (continued on both computers)"
+                    $Result.NewerHere += "  Kept this laptop's copy: $what (continued on both computers; push to send it to Drive instead)"
                 }
             }
         }

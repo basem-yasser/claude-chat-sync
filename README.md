@@ -103,7 +103,7 @@ Then run `claude --resume` in the project folder, or reload VS Code, to see the 
 | The same on both sides | Skipped | Skipped |
 | Newer on this computer | Drive copy updated | Kept; you're told to push it |
 | Newer on Drive | Skipped; you're told to pull first | Updated |
-| Continued on both computers | Skipped; you're told to pull first | You're asked. Yes: this computer's copy is backed up to `~/.claude/chat-sync-backups`, then replaced by the Drive copy. No: kept as it is |
+| Continued on both computers | You're asked. Yes: the Drive copy is backed up to `~/.claude/chat-sync-backups`, then replaced by this computer's copy. No: skipped | You're asked. Yes: this computer's copy is backed up to `~/.claude/chat-sync-backups`, then replaced by the Drive copy. No: kept as it is |
 
 A chat file only ever grows. So the tool compares what's inside the two copies: if one is the start of the other, the longer one is newer; if neither is, the chat was continued on both computers.
 
@@ -181,10 +181,12 @@ That chat was continued on your other computer. Pull first to get that version, 
 <details>
 <summary><b>"Continued on both computers"</b></summary>
 
-You kept talking in the same chat on both computers without pulling in between, so there are now two different versions. Close that chat in Claude Code, then run Pull:
+You kept talking in the same chat on both computers without pulling in between, so there are now two different versions, and only one can be kept. Close that chat in Claude Code, then:
 
-- Answer **y** to keep the Drive version. This computer's version is saved first in `~/.claude/chat-sync-backups/<date>/`, so you can still open it there.
-- Answer **n** to keep this computer's version as it is. The Drive copy stays unchanged.
+- **To keep the Drive version** (the other computer's): run **Pull** and answer **y**. This computer's version is saved first in `~/.claude/chat-sync-backups/<date>/`.
+- **To keep this computer's version:** run **Push** and answer **y**. The Drive version is saved first in `~/.claude/chat-sync-backups/<date>/`, and the other computer gets yours when it pulls and answers **y**.
+
+Either way, the version you don't keep is still in the backup folder. Answer **n** to leave both as they are for now.
 </details>
 
 <details>

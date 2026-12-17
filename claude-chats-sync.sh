@@ -245,9 +245,28 @@ local_chat_file() {  # the newest copy of a chat on this computer, in any projec
     ls -1t "$CLAUDE_PROJECTS"/*/"$1.jsonl" 2>/dev/null | head -n 1
 }
 
+send_diverged() {  # id, local folder, drive folder, title: the chat was continued on both computers
+    # Offers to replace Drive's copy with this computer's. Sets SENT_BACKUP to where Drive's copy
+    # was saved, or to "" when the answer is no.
+    local id="$1" ld="$2" dd="$3" title="$4" name ans
+    name=$(basename "$dd")
+    SENT_BACKUP=""
+    echo
+    echo "${C_YELLOW}'$title' ($name) was continued on both computers. Only one copy can be kept:${C_OFF}"
+    printf '    Drive:          %8s, last changed %s\n' "$(fmt_size "$(fsize "$dd/$id.jsonl")")" "$(fmt_time "$(mtime "$dd/$id.jsonl")")"
+    printf '    This computer:  %8s, last changed %s\n' "$(fmt_size "$(fsize "$ld/$id.jsonl")")" "$(fmt_time "$(mtime "$ld/$id.jsonl")")"
+    read -r -p "  Replace the Drive copy with this computer's? Drive's copy is backed up first. (y/N) " ans || ans=""
+    case "$ans" in
+        y|Y|yes|YES|Yes)
+            save_chat_backup "$id" "$dd" "$name-drive-copy"
+            copy_chat "$id" "$ld" "$dd"
+            SENT_BACKUP="$BACKUP_DIR" ;;
+    esac
+}
+
 update_shared_chats() {  # sends every chat already on Drive that was continued here; sets ANY_SHARED
     # Shows only what changed: chats updated now, and chats to pull first. Up-to-date ones stay quiet.
-    local drive_chats="$1" pd df id lf st project line updated="" pull_first=""
+    local drive_chats="$1" pd df id lf st project title line updated="" pull_first=""
     local nl=$'\n'
     ANY_SHARED=0
     for pd in "$drive_chats"/*/; do
@@ -259,11 +278,15 @@ update_shared_chats() {  # sends every chat already on Drive that was continued 
             lf=$(local_chat_file "$id")
             if [ -z "$lf" ]; then continue; fi   # only on the other computer
             st=$(sync_state "$lf" "$pd$df")
-            line=$(printf '  %-16s %s' "$project" "$(chat_title "$lf")")
+            title=$(chat_title "$lf")
+            line=$(printf '  %-16s %s' "$project" "$title")
             case "$st" in
                 newer) copy_chat "$id" "$(dirname "$lf")" "${pd%/}"; updated="$updated$line$nl" ;;
                 older) pull_first="$pull_first$line$nl" ;;
-                diverged) pull_first="$pull_first$line   (continued on both computers)$nl" ;;
+                diverged)
+                    send_diverged "$id" "$(dirname "$lf")" "${pd%/}" "$title"
+                    if [ -n "$SENT_BACKUP" ]; then updated="$updated$line   (Drive's old copy saved in $SENT_BACKUP)$nl"
+                    else pull_first="$pull_first$line   (continued on both computers)$nl"; fi ;;
             esac
         done
     done
@@ -336,7 +359,7 @@ do_push_project() {
             same)    tag="[on Drive]";                         col="$C_DIM" ;;
             newer)   tag="[on Drive - will update]";           col="$C_GREEN" ;;
             older)   tag="[Drive copy is newer - pull first]"; col="$C_YELLOW" ;;
-            diverged) tag="[continued on both computers - pull first]"; col="$C_YELLOW" ;;
+            diverged) tag="[continued on both computers]";      col="$C_YELLOW" ;;
         esac
         printf '%s  %2d) %s  %8s  %s  %s%s\n' "$col" "$n" "$(fmt_time "$(mtime "$p")")" \
             "$(fmt_size "$(fsize "$p")")" "$title" "$tag" "$C_OFF"
@@ -352,6 +375,14 @@ do_push_project() {
         fi
         i=$((i + 1))
     done
+    i=1
+    while [ "$i" -le "$n" ]; do
+        if [ "${states[$i]}" = "diverged" ]; then
+            send_diverged "${ids[$i]}" "$LOCAL_DIR" "$drive_dir" "${titles[$i]}"
+            if [ -n "$SENT_BACKUP" ]; then updated[${#updated[@]}]="${titles[$i]}   (Drive's old copy saved in $SENT_BACKUP)"; fi
+        fi
+        i=$((i + 1))
+    done
 
     echo
     if [ "$PICK_SET" -eq 0 ]; then
@@ -360,7 +391,7 @@ do_push_project() {
     if [ -n "$PICK" ] && [ "$PICK" != "none" ]; then
         parse_pick "$PICK" "$n"
         for i in $PICKED; do
-            if [ "${states[$i]}" = "older" ] || [ "${states[$i]}" = "diverged" ]; then
+            if [ "${states[$i]}" = "older" ]; then
                 echo "${C_YELLOW}  Skipped $i) ${titles[$i]}: Drive has a newer copy. Run pull first.${C_OFF}"
             elif [ "${states[$i]}" = "missing" ]; then
                 copy_chat "${ids[$i]}" "$LOCAL_DIR" "$drive_dir"
@@ -546,7 +577,7 @@ resolve_diverged() {  # id, drive folder, title, line: the chat was continued on
             copy_chat "$id" "$dd" "$LOCAL_DIR"
             PULL_GOT[${#PULL_GOT[@]}]="  Replaced: $what (this computer's copy saved in $BACKUP_DIR)" ;;
         *)
-            PULL_NEWER[${#PULL_NEWER[@]}]="  Kept this computer's copy: $what (continued on both computers)" ;;
+            PULL_NEWER[${#PULL_NEWER[@]}]="  Kept this computer's copy: $what (continued on both computers; push to send it to Drive instead)" ;;
     esac
 }
 
