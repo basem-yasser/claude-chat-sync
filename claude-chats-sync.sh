@@ -65,12 +65,22 @@ chat_cwd() {
 }
 
 chat_title() {
-    local t
-    t=$(head -n 300 "$1" | grep '"type":"user"' | grep -v '"tool_result"' | grep -v '"isMeta":true' \
-        | sed -nE \
-            -e 's/.*"message":\{"role":"user","content":"(([^"\\]|\\.)*)".*/\1/p' \
-            -e 's/.*"message":\{"role":"user","content":\[\{"type":"text","text":"(([^"\\]|\\.)*)".*/\1/p' \
-        | grep -v '^[[:space:]]*<' | head -n 1)
+    # The chat's name as Claude Code shows it (yours if you renamed it, else the one it made),
+    # or the first message for a chat that has no name yet. Claude Code writes the name again
+    # every few messages, so the end of the file has the latest one.
+    local t="" key
+    for key in customTitle aiTitle; do
+        t=$( { head -n 300 "$1"; tail -c 65536 "$1"; } 2>/dev/null \
+            | grep -aoE "\"$key\":\"([^\"\\\\]|\\\\.)+\"" | tail -n 1 | sed -e "s/^\"$key\":\"//; s/\"\$//")
+        if [ -n "$t" ]; then break; fi
+    done
+    if [ -z "$t" ]; then
+        t=$(head -n 300 "$1" | grep '"type":"user"' | grep -v '"tool_result"' | grep -v '"isMeta":true' \
+            | sed -nE \
+                -e 's/.*"message":\{"role":"user","content":"(([^"\\]|\\.)*)".*/\1/p' \
+                -e 's/.*"message":\{"role":"user","content":\[\{"type":"text","text":"(([^"\\]|\\.)*)".*/\1/p' \
+            | grep -v '^[[:space:]]*<' | head -n 1)
+    fi
     t=$(printf '%s' "$t" | sed -e 's/\\[nrt]/ /g; s/\\"/"/g; s/\\\\/\\/g' | tr -s '[:space:]' ' ' \
         | sed -e 's/^ //; s/ $//')
     if [ -z "$t" ]; then t="(no message)"; fi

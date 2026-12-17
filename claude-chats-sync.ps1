@@ -33,10 +33,24 @@ function ConvertTo-ClaudeFolderName([string]$Path) {
     return ($Path.TrimEnd('\', '/')) -replace '[^A-Za-z0-9]', '-'
 }
 
+function ConvertFrom-JsonText([string]$Value) {
+    # The text inside a JSON string, with its escapes (\" \n \u00e9 ...) undone.
+    try { return [string](('{"t":"' + $Value + '"}') | ConvertFrom-Json).t } catch { return $Value }
+}
+
 function Get-ChatInfo([string]$Path) {
-    $cwd = $null; $text = $null
+    # Title: the chat's name as Claude Code shows it (yours if you renamed it, else the one it made),
+    # or the first message for a chat that has no name yet.
+    $cwd = $null; $text = $null; $custom = $null; $ai = $null
     foreach ($line in (Get-Content -LiteralPath $Path -TotalCount 300 -Encoding UTF8)) {
         if (-not $line) { continue }
+        if ($line.Contains('"type":"custom-title"') -or $line.Contains('"type":"ai-title"')) {
+            try { $o = $line | ConvertFrom-Json } catch { continue }
+            if ($o.customTitle) { $custom = [string]$o.customTitle }
+            if ($o.aiTitle) { $ai = [string]$o.aiTitle }
+            continue
+        }
+        if ($cwd -and $text) { if ($ai) { break } else { continue } }
         try { $o = $line | ConvertFrom-Json } catch { continue }
         if (-not $cwd -and $o.cwd) { $cwd = [string]$o.cwd }
         if (-not $text -and $o.type -eq 'user' -and $o.message -and -not $o.isMeta) {
@@ -45,8 +59,12 @@ function Get-ChatInfo([string]$Path) {
             else { $t = ($c | Where-Object { $_.type -eq 'text' -and $_.text -notmatch '^\s*<' } | Select-Object -First 1).text }
             if ($t -and $t -notmatch '^\s*<') { $text = $t }
         }
-        if ($cwd -and $text) { break }
     }
+    # Claude Code writes the name again every few messages, so the end of the file has the latest one.
+    $tail = Read-FileEnd $Path 65536
+    foreach ($m in [regex]::Matches($tail, '"customTitle":"((?:[^"\\]|\\.)+)"')) { $custom = ConvertFrom-JsonText $m.Groups[1].Value }
+    foreach ($m in [regex]::Matches($tail, '"aiTitle":"((?:[^"\\]|\\.)+)"')) { $ai = ConvertFrom-JsonText $m.Groups[1].Value }
+    if ($custom) { $text = $custom } elseif ($ai) { $text = $ai }
     if ($text) { $text = ($text -replace '\s+', ' ').Trim() } else { $text = '(no message)' }
     if ($text.Length -gt 60) { $text = $text.Substring(0, 57) + '...' }
     return [pscustomobject]@{ Cwd = $cwd; Title = $text }
@@ -165,6 +183,23 @@ function Read-FileStart([string]$Path, [long]$Count) {
         }
     } finally { $fs.Dispose() }
     return , $buf
+}
+
+function Read-FileEnd([string]$Path, [int]$Count) {
+    # The last $Count bytes as text. Shared read, so a chat that is open in Claude Code can still be read.
+    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $n = [int][Math]::Min([long]$Count, $fs.Length)
+        [void]$fs.Seek(-$n, [IO.SeekOrigin]::End)
+        $buf = New-Object byte[] $n
+        $read = 0
+        while ($read -lt $n) {
+            $r = $fs.Read($buf, $read, $n - $read)
+            if ($r -le 0) { break }
+            $read += $r
+        }
+        return [Text.Encoding]::UTF8.GetString($buf, 0, $read)
+    } finally { $fs.Dispose() }
 }
 
 function Get-SyncState([string]$From, [string]$To) {
