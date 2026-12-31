@@ -5,11 +5,14 @@
 #   push : pick chats on this computer and copy them to the synced folder.
 #          Chats already there are updated automatically if you continued them here.
 #   pull : copy the chats from the synced folder onto this computer (new ones, and newer copies).
+#   status : show every shared chat and whether it is up to date. Changes nothing.
 #
 # Layout:  <Drive>/claude-chats/<project folder name>/<chat id>.jsonl   (same as the Windows version,
 #          so chats can move between Windows, Linux and macOS)
 #
-# Usage:   bash claude-chats-sync.sh push|pull [--project DIR] [--drive DIR] [--pick "1,3"] [--use-drive]
+# Usage:   bash claude-chats-sync.sh push|pull|status [--project DIR] [--drive DIR] [--pick "1,3"] [--use-drive]
+#          bash claude-chats-sync.sh push --chat current|ID     (one chat, no questions)
+#          bash claude-chats-sync.sh push --all                 (every shared chat, no questions)
 #
 # Needs only bash 3.2+ and standard tools (sed, grep, awk, stat, date, cp): Linux, macOS, Git Bash.
 
@@ -19,12 +22,13 @@ CONFIG_FILE="$CLAUDE_HOME/chat-sync-drive.txt"
 SKIP_FILE="$CLAUDE_HOME/chat-sync-skip.txt"   # Drive projects pull should never ask about
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-ACTION=""; PROJECT=""; DRIVE_ROOT=""; PICK=""; PICK_SET=0
+ACTION=""; PROJECT=""; DRIVE_ROOT=""; PICK=""; PICK_SET=0; CHAT=""; ALL=0; USE_LAPTOP=0; NO_QUESTIONS=0
 
-if [ -t 1 ]; then
-    C_CYAN=$'\033[36m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_DIM=$'\033[90m'; C_OFF=$'\033[0m'
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_CYAN=$'\033[36m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_RED=$'\033[31m'
+    C_DIM=$'\033[90m'; C_BOLD=$'\033[1m'; C_OFF=$'\033[0m'
 else
-    C_CYAN=""; C_GREEN=""; C_YELLOW=""; C_DIM=""; C_OFF=""
+    C_CYAN=""; C_GREEN=""; C_YELLOW=""; C_RED=""; C_DIM=""; C_BOLD=""; C_OFF=""
 fi
 
 # ---------- helpers ----------
@@ -41,6 +45,12 @@ Usage: bash claude-chats-sync.sh push|pull [options]
   --pick "1,3"       push only: chat numbers to add, e.g. "1,3" or "2-4", or "none".
   --use-drive        pull only: when a chat was continued on both computers, take the
                      Drive copy without asking (this computer's copy is backed up first).
+  status             Show every shared chat and whether it is up to date. Changes nothing.
+  --chat ID          push only: just this chat, with no questions. ID is a chat id, its
+                     start, or "current" (the Claude Code session this runs in).
+  --all              push only: update every shared chat, with no questions.
+  --use-laptop       push only: when a chat was continued on both computers, replace the
+                     Drive copy without asking (the Drive copy is backed up first).
 EOF
 }
 
@@ -265,7 +275,12 @@ send_diverged() {  # id, local folder, drive folder, title: the chat was continu
     echo "${C_YELLOW}'$title' ($name) was continued on both computers. Only one copy can be kept:${C_OFF}"
     printf '    Drive:          %8s, last changed %s\n' "$(fmt_size "$(fsize "$dd/$id.jsonl")")" "$(fmt_time "$(mtime "$dd/$id.jsonl")")"
     printf '    This computer:  %8s, last changed %s\n' "$(fmt_size "$(fsize "$ld/$id.jsonl")")" "$(fmt_time "$(mtime "$ld/$id.jsonl")")"
-    read -r -p "  Replace the Drive copy with this computer's? Drive's copy is backed up first. (y/N) " ans || ans=""
+    if [ "$USE_LAPTOP" -eq 1 ]; then ans=y
+    elif [ "$NO_QUESTIONS" -eq 1 ]; then
+        echo "${C_YELLOW}  Not sent. To replace the Drive copy with this one (Drive's copy is backed up first),${C_OFF}"
+        echo "${C_YELLOW}  push again with --use-laptop.${C_OFF}"
+        ans=""
+    else read -r -p "  Replace the Drive copy with this computer's? Drive's copy is backed up first. (y/N) " ans || ans=""; fi
     case "$ans" in
         y|Y|yes|YES|Yes)
             save_chat_backup "$id" "$dd" "$name-drive-copy"
@@ -320,6 +335,10 @@ copy_tool_to_drive() {  # keep a copy of this tool on Drive so the other compute
         for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.ps1 "$SCRIPT_DIR"/*.cmd "$SCRIPT_DIR"/*.txt; do
             if [ -f "$f" ]; then cp "$f" "$tool_dir/"; fi
         done
+        # The Claude Code skill, for the other computer too.
+        if [ -f "$SCRIPT_DIR/skill/chat-sync/SKILL.md" ]; then
+            mkdir -p "$tool_dir/skill/chat-sync" && cp "$SCRIPT_DIR/skill/chat-sync/SKILL.md" "$tool_dir/skill/chat-sync/"
+        fi
     fi
 }
 
@@ -329,6 +348,15 @@ push_done() {
 }
 
 do_push() {
+    if [ -n "$CHAT" ]; then do_push_chat; return; fi
+    if [ "$ALL" -eq 1 ]; then
+        resolve_drive_root
+        update_shared_chats "$DRIVE_ROOT/claude-chats"
+        if [ "$ANY_SHARED" -eq 0 ]; then echo "No shared chats yet: nothing to update."; fi
+        copy_tool_to_drive "$DRIVE_ROOT/claude-chats"
+        push_done
+        return
+    fi
     # Plain push: update every shared chat, then offer to share new ones.
     if [ -z "$PROJECT" ] && [ "$PICK_SET" -eq 0 ] && ! inside_project; then
         resolve_drive_root
@@ -418,6 +446,60 @@ do_push_project() {
     if [ "${#added[@]}" -eq 0 ] && [ "${#updated[@]}" -eq 0 ]; then echo "  Nothing new to send."; fi
     echo
     echo "Drive folder: $drive_dir"
+    push_done
+}
+
+find_local_chat() {  # "current", an id or its start -> sets FOUND_FILE (the chat file on this computer)
+    local want="$1" dir ids n
+    FOUND_FILE=""
+    if [ "$want" = "current" ]; then
+        if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then FOUND_FILE=$(local_chat_file "$CLAUDE_CODE_SESSION_ID"); fi
+        if [ -n "$FOUND_FILE" ]; then return; fi
+        # Not run by Claude Code: the newest chat of the project this runs in.
+        dir=$(find_project_dir "$(encode "$(pwd -P)")")
+        if [ -z "$dir" ]; then die "No Claude Code chats for $(pwd -P). Run this from the project folder, or give a chat id."; fi
+        n=$(list_chats "$dir" | head -n 1)
+        if [ -z "$n" ]; then die "No Claude Code chats for $(pwd -P)."; fi
+        FOUND_FILE="$dir/$n"; return
+    fi
+    ids=$(ls -1 "$CLAUDE_PROJECTS"/*/"$want"*.jsonl 2>/dev/null | sed 's#.*/##' | sort -u)
+    n=$(printf '%s' "$ids" | grep -c . || true)
+    if [ "$n" -eq 0 ]; then die "No chat on this computer has an id starting with '$want'."; fi
+    if [ "$n" -gt 1 ]; then die "'$want' is the start of $n chat ids. Give more of the id."; fi
+    FOUND_FILE=$(local_chat_file "${ids%.jsonl}")
+}
+
+do_push_chat() {  # push one chat without any question: add it if Drive doesn't have it, update it if newer here
+    local lf f id ld title drive_chats dd pd label what
+    find_local_chat "$CHAT"
+    lf="$FOUND_FILE"; f=$(basename "$lf"); id="${f%.jsonl}"; ld=$(dirname "$lf")
+    title=$(chat_title "$lf")
+    resolve_drive_root
+    drive_chats="$DRIVE_ROOT/claude-chats"
+    # Where on Drive: the project folder that already has it, else one named after its project.
+    dd=""
+    for pd in "$drive_chats"/*/; do
+        if [ "$(basename "$pd")" = "_sync-tool" ]; then continue; fi
+        if [ -f "$pd$f" ]; then dd="${pd%/}"; break; fi
+    done
+    if [ -z "$dd" ]; then
+        project_path_for_dir "$ld"
+        if [ -n "$PP_PATH" ]; then label=$(leaf "$PP_PATH"); else label=$(basename "$ld"); fi
+        dd="$drive_chats/$label"
+        mkdir -p "$dd" || die "Could not create $dd"
+    fi
+    what="$(basename "$dd")  $title"
+    echo
+    case "$(sync_state "$lf" "$dd/$f")" in
+        missing) copy_chat "$id" "$ld" "$dd"; echo "${C_GREEN}  Added to Drive:  $what${C_OFF}" ;;
+        newer)   copy_chat "$id" "$ld" "$dd"; echo "${C_GREEN}  Updated on Drive:  $what${C_OFF}" ;;
+        same)    echo "  Already up to date on Drive:  $what" ;;
+        older)   echo "${C_YELLOW}  Not sent: Drive has a newer copy of  $what  (continued on the other computer). Pull first.${C_OFF}" ;;
+        diverged)
+            send_diverged "$id" "$ld" "$dd" "$title"
+            if [ -n "$SENT_BACKUP" ]; then echo "${C_GREEN}  Updated on Drive:  $what   (Drive's old copy saved in $SENT_BACKUP)${C_OFF}"; fi ;;
+    esac
+    copy_tool_to_drive "$drive_chats"
     push_done
 }
 
@@ -591,27 +673,92 @@ resolve_diverged() {  # id, drive folder, title, line: the chat was continued on
     esac
 }
 
+# ---------- status ----------
+
+status_row() {  # state, file, project heading: prints one chat line and counts it
+    local st="$1" file="$2" sym col word t id tag
+    case "$st" in
+        same)       sym="●"; col="$C_GREEN";  word="up to date";                  ST_SAME=$((ST_SAME + 1)) ;;
+        newer)      sym="▲"; col="$C_CYAN";   word="newer here: push";            ST_NEWER=$((ST_NEWER + 1)) ;;
+        older)      sym="▼"; col="$C_YELLOW"; word="newer on Drive: pull";        ST_OLDER=$((ST_OLDER + 1)) ;;
+        diverged)   sym="×"; col="$C_RED";    word="continued on both computers"; ST_BOTH=$((ST_BOTH + 1)) ;;
+        drive-only) sym="○"; col="$C_DIM";    word="only on Drive";               ST_DRIVE=$((ST_DRIVE + 1)) ;;
+        *)          sym="+"; col="";          word="not shared yet";              ST_NEW=$((ST_NEW + 1)) ;;
+    esac
+    t=$(chat_title "$file" | awk '{ if (length($0) > 44) print substr($0, 1, 42) ".."; else print }')
+    id=$(basename "$file" .jsonl); tag="${id:0:8}"
+    if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ "$id" = "$CLAUDE_CODE_SESSION_ID" ]; then tag="$tag  < this chat"; fi
+    printf '    %s%s%s  %-44s %8s  %s  %s%-27s%s %s%s%s\n' "$col" "$sym" "$C_OFF" "$t" "$(fmt_size "$(fsize "$file")")" \
+        "$(fmt_time "$(mtime "$file")")" "$col" "$word" "$C_OFF" "$C_DIM" "$tag" "$C_OFF"
+}
+
+do_status() {  # every shared chat and how it compares with this computer, plus this project's chats not shared yet
+    resolve_drive_root
+    local drive_chats="$DRIVE_ROOT/claude-chats" pd df id lf project here_dir="" here_label="" f any=0 line
+    ST_SAME=0; ST_NEWER=0; ST_OLDER=0; ST_BOTH=0; ST_DRIVE=0; ST_NEW=0
+    echo
+    echo "  ${C_CYAN}claude-chat-sync${C_OFF}   ${C_DIM}status at $(date '+%d %b %H:%M')   Drive: $drive_chats${C_OFF}"
+    for pd in "$drive_chats"/*/; do
+        project=$(basename "$pd")
+        if [ "$project" = "_sync-tool" ] || [ ! -d "$pd" ]; then continue; fi
+        if [ -z "$(list_chats "$pd")" ]; then continue; fi
+        echo; echo "  ${C_BOLD}$project${C_OFF}"
+        for df in $(list_chats "$pd"); do
+            any=1; id="${df%.jsonl}"
+            lf=$(local_chat_file "$id")
+            if [ -n "$lf" ]; then status_row "$(sync_state "$lf" "$pd$df")" "$lf"
+            else status_row drive-only "$pd$df"; fi
+        done
+    done
+    # This project's chats that aren't on Drive yet (when run from a project folder, or with --project).
+    if [ -n "$PROJECT" ]; then set_local_project "$PROJECT"; here_dir="$LOCAL_DIR"; here_label="$LOCAL_LABEL"
+    elif inside_project; then set_local_project "$(pwd -P)"; here_dir="$LOCAL_DIR"; here_label="$LOCAL_LABEL"; fi
+    if [ -n "$here_dir" ]; then
+        line=0
+        for f in $(list_chats "$here_dir"); do
+            if ls "$drive_chats"/*/"$f" >/dev/null 2>&1; then continue; fi
+            if [ "$line" -eq 0 ]; then echo; echo "  ${C_BOLD}$here_label (not shared)${C_OFF}"; line=1; fi
+            any=1; status_row not-shared "$here_dir/$f"
+        done
+    fi
+    if [ "$any" -eq 0 ]; then echo; echo "  No shared chats yet. Push some first."; return; fi
+    echo
+    line="  "
+    if [ "$ST_SAME"  -gt 0 ]; then line="$line${C_GREEN}● $ST_SAME up to date${C_OFF}    "; fi
+    if [ "$ST_NEWER" -gt 0 ]; then line="$line${C_CYAN}▲ $ST_NEWER newer here: push${C_OFF}    "; fi
+    if [ "$ST_OLDER" -gt 0 ]; then line="$line${C_YELLOW}▼ $ST_OLDER newer on Drive: pull${C_OFF}    "; fi
+    if [ "$ST_BOTH"  -gt 0 ]; then line="$line${C_RED}× $ST_BOTH continued on both computers${C_OFF}    "; fi
+    if [ "$ST_DRIVE" -gt 0 ]; then line="$line${C_DIM}○ $ST_DRIVE only on Drive${C_OFF}    "; fi
+    if [ "$ST_NEW"   -gt 0 ]; then line="$line+ $ST_NEW not shared yet    "; fi
+    printf '%s\n' "$line"
+}
+
 # ---------- main ----------
 
 USE_DRIVE=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        push|pull)    ACTION="$1" ;;
+        push|pull|status) ACTION="$1" ;;
         --project|-p) PROJECT="$2"; shift ;;
         --drive|-d)   DRIVE_ROOT="$2"; shift ;;
         --pick)       PICK="$2"; PICK_SET=1; shift ;;
         --use-drive)  USE_DRIVE=1 ;;
+        --chat)       CHAT="$2"; shift ;;
+        --all)        ALL=1 ;;
+        --use-laptop) USE_LAPTOP=1 ;;
         -h|--help)    usage; exit 0 ;;
         *)            usage >&2; die "Unknown option: $1" ;;
     esac
     shift
 done
+if [ -n "$CHAT" ] || [ "$ALL" -eq 1 ]; then NO_QUESTIONS=1; fi   # for scripts and Claude Code: never wait for an answer
 
 if [ -z "$ACTION" ]; then
     read -r -p "Type push (send chats to Drive) or pull (get chats from Drive): " ACTION || die "No answer."
 fi
 case "$ACTION" in
-    push) do_push ;;
-    pull) do_pull ;;
-    *)    die "Unknown action '$ACTION'. Use push or pull." ;;
+    push)   do_push ;;
+    pull)   do_pull ;;
+    status) do_status ;;
+    *)      die "Unknown action '$ACTION'. Use push, pull or status." ;;
 esac

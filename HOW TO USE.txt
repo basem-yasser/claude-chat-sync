@@ -27,7 +27,7 @@ WINDOWS
 -------
 Open  G:\My Drive\claude-chat-sync  on either computer.
 Tip: right-click "Push chats to Drive.cmd" > Show more options > Send to > Desktop (create shortcut).
-     Do the same for "Pull chats from Drive.cmd".
+     Do the same for "Pull chats from Drive.cmd" and "Check chats.cmd".
 
 When you finish working on a computer:
   1. Double-click  "Push chats to Drive.cmd"
@@ -75,6 +75,27 @@ Then:
   cd ~/gdrive/claude-chat-sync
   bash claude-chats-sync.sh push     <- when you finish working on a computer
   bash claude-chats-sync.sh pull     <- when you start on the other one
+
+
+CHECK WHAT IS UP TO DATE
+------------------------
+  Windows:      double-click  "Check chats.cmd"
+  Mac / Linux:  bash claude-chats-sync.sh status
+
+It lists every shared chat by name, and says if it is up to date, newer here (push it),
+newer on Drive (pull it), or continued on both computers. It changes nothing.
+
+
+ASK CLAUDE CODE TO DO IT (optional)
+-----------------------------------
+Once on each computer, copy the folder  skill\chat-sync  (inside claude-chat-sync)
+into the folder  .claude\skills  in your user folder. Create  skills  if it isn't there.
+  Mac / Linux:  mkdir -p ~/.claude/skills && cp -R skill/chat-sync ~/.claude/skills/
+
+Then, in any Claude Code chat, just say:
+  "push this chat"     "push my chats"     "is this chat synced?"
+Claude checks your chats, pushes, and shows you where each one stands.
+It never pulls for you: close your chats and use Pull for that.
 
 
 ONE RULE

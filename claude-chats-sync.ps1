@@ -10,14 +10,21 @@
   The sync tool itself is also copied to  <My Drive>\claude-chats\_sync-tool  on every push,
   so the other laptop can run "pull" straight from Google Drive.
 
-  Usage:  claude-chats-sync.ps1 push|pull [-Project <project folder>] [-DriveRoot <My Drive folder>]
+  status : show every shared chat and whether it is up to date. Changes nothing.
+
+  Usage:  claude-chats-sync.ps1 push|pull|status [-Project <project folder>] [-DriveRoot <My Drive folder>]
+          claude-chats-sync.ps1 push -Chat current|<chat id>     (one chat, no questions)
+          claude-chats-sync.ps1 push -All                        (every shared chat, no questions)
 #>
 param(
     [Parameter(Position = 0)][string]$Action,
     [string]$Project,      # the code folder, e.g. C:\code\my-app
     [string]$DriveRoot,    # the Google Drive "My Drive" folder (any synced folder works: OneDrive, Dropbox...)
     [string]$Pick,         # push only: chat numbers to add, e.g. "1,3" or "2-4"; "none" to add nothing
-    [switch]$UseDrive      # pull only: when a chat was continued on both computers, take the Drive copy without asking
+    [switch]$UseDrive,     # pull only: when a chat was continued on both computers, take the Drive copy without asking
+    [string]$Chat,         # push only: one chat: "current" (the Claude Code session this runs in) or an id, or its start
+    [switch]$All,          # push only: update every shared chat and stop
+    [switch]$UseLaptop     # push only: when a chat was continued on both computers, replace the Drive copy without asking
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +32,7 @@ $ClaudeHome     = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { 
 $ClaudeProjects = Join-Path $ClaudeHome 'projects'
 $ConfigFile     = Join-Path $ClaudeHome 'chat-sync-drive.txt'
 $SkipFile       = Join-Path $ClaudeHome 'chat-sync-skip.txt'   # Drive projects pull should never ask about
+$NoQuestions    = [bool]($Chat -or $All)                        # for scripts and Claude Code: never wait for an answer
 
 # ---------- helpers ----------
 
@@ -285,7 +293,13 @@ function Send-DivergedChat([string]$Id, [string]$LocalDir, [string]$DriveDir, [s
     Write-Host "'$Title' ($name) was continued on both computers. Only one copy can be kept:" -ForegroundColor Yellow
     Write-Host ('    Drive:        {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $df.Length), $df.LastWriteTime)
     Write-Host ('    This laptop:  {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $lf.Length), $lf.LastWriteTime)
-    $ans = ([string](Read-Host "  Replace the Drive copy with this laptop's? Drive's copy is backed up first. (y/N)")).Trim()
+    if ($UseLaptop) { $ans = 'y' }
+    elseif ($NoQuestions) {
+        Write-Host '  Not sent. To replace the Drive copy with this one (Drive''s copy is backed up first),' -ForegroundColor Yellow
+        Write-Host '  push again with -UseLaptop.' -ForegroundColor Yellow
+        $ans = ''
+    }
+    else { $ans = ([string](Read-Host "  Replace the Drive copy with this laptop's? Drive's copy is backed up first. (y/N)")).Trim() }
     if ($ans -notmatch '^(y|yes)$') { return $null }
     $bk = Save-ChatBackup $Id $DriveDir "$name-drive-copy"
     Copy-Chat $Id $LocalDir $DriveDir
@@ -342,6 +356,11 @@ function Copy-ToolToDrive([string]$DriveChats) {
     New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
     Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh', '.txt' } |
         Copy-Item -Destination $toolDir -Force
+    $skill = Join-Path $PSScriptRoot 'skill\chat-sync\SKILL.md'   # the Claude Code skill, for the other computer too
+    if (Test-Path -LiteralPath $skill) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $toolDir 'skill\chat-sync') | Out-Null
+        Copy-Item -LiteralPath $skill -Destination (Join-Path $toolDir 'skill\chat-sync') -Force
+    }
 }
 
 function Write-PushDone {
@@ -350,6 +369,14 @@ function Write-PushDone {
 }
 
 function Invoke-Push {
+    if ($Chat) { Invoke-PushChat; return }
+    if ($All) {
+        $driveChats = Join-Path (Resolve-DriveRoot) 'claude-chats'
+        if (-not (Update-SharedChats $driveChats)) { Write-Host 'No shared chats yet: nothing to update.' }
+        Copy-ToolToDrive $driveChats
+        Write-PushDone
+        return
+    }
     # Plain push (double-click): update every shared chat, then offer to share new ones.
     if (-not $Project -and -not $Pick -and -not (Test-InsideProject)) {
         $driveChats = Join-Path (Resolve-DriveRoot) 'claude-chats'
@@ -431,6 +458,57 @@ function Invoke-PushProject {
     if (-not $added -and -not $updated) { Write-Host '  Nothing new to send.' }
     Write-Host ''
     Write-Host "Drive folder: $driveDir"
+    Write-PushDone
+}
+
+function Find-LocalChat([hashtable]$Index, [string]$Want) {
+    # One chat on this computer: "current" (the Claude Code session this runs in), an id, or the start of one.
+    if ($Want -eq 'current') {
+        if ($env:CLAUDE_CODE_SESSION_ID -and $Index[$env:CLAUDE_CODE_SESSION_ID]) { return $Index[$env:CLAUDE_CODE_SESSION_ID] }
+        # Not run by Claude Code: the newest chat of the project this runs in.
+        $hereName = ConvertTo-ClaudeFolderName (Get-Location).Path
+        $dir = Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq $hereName } | Select-Object -First 1
+        if (-not $dir) { throw "No Claude Code chats for $((Get-Location).Path). Run this from the project folder, or give a chat id." }
+        $f = Get-ChildItem -LiteralPath $dir.FullName -Filter *.jsonl -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $f) { throw "No Claude Code chats for $((Get-Location).Path)." }
+        return $f
+    }
+    $hits = @($Index.Keys | Where-Object { $_ -like "$Want*" })
+    if ($hits.Count -eq 0) { throw "No chat on this computer has an id starting with '$Want'." }
+    if ($hits.Count -gt 1) { throw "'$Want' is the start of $($hits.Count) chat ids. Give more of the id." }
+    return $Index[$hits[0]]
+}
+
+function Invoke-PushChat {
+    # Push one chat without any question: add it if Drive doesn't have it, update it if it is newer here.
+    $index = Get-LocalChatIndex
+    $lf = Find-LocalChat $index $Chat
+    $id = $lf.BaseName
+    $title = (Get-ChatInfo $lf.FullName).Title
+    $driveChats = Join-Path (Resolve-DriveRoot) 'claude-chats'
+    # Where on Drive: the project folder that already has it, else one named after its project.
+    $driveDir = (Get-ChildItem -LiteralPath $driveChats -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne '_sync-tool' -and (Test-Path -LiteralPath (Join-Path $_.FullName $lf.Name)) } |
+        Select-Object -First 1).FullName
+    if (-not $driveDir) {
+        $p = (Get-ProjectPathFromChats $lf.DirectoryName).Path
+        $label = if ($p) { Get-PathLeaf $p } else { $lf.Directory.Name }
+        $driveDir = Join-Path $driveChats $label
+        New-Item -ItemType Directory -Force -Path $driveDir | Out-Null
+    }
+    $what = '{0}  {1}' -f (Split-Path -Leaf $driveDir), $title
+    Write-Host ''
+    switch (Get-SyncState $lf.FullName (Join-Path $driveDir $lf.Name)) {
+        'missing' { Copy-Chat $id $lf.DirectoryName $driveDir; Write-Host "  Added to Drive:  $what" -ForegroundColor Green }
+        'newer'   { Copy-Chat $id $lf.DirectoryName $driveDir; Write-Host "  Updated on Drive:  $what" -ForegroundColor Green }
+        'same'    { Write-Host "  Already up to date on Drive:  $what" }
+        'older'   { Write-Host "  Not sent: Drive has a newer copy of  $what  (continued on the other computer). Pull first." -ForegroundColor Yellow }
+        'diverged' {
+            $bk = Send-DivergedChat $id $lf.DirectoryName $driveDir $title
+            if ($bk) { Write-Host "  Updated on Drive:  $what   (Drive's old copy saved in $bk)" -ForegroundColor Green }
+        }
+    }
+    Copy-ToolToDrive $driveChats
     Write-PushDone
 }
 
@@ -575,11 +653,75 @@ function Invoke-PullProject {
     if ($result.Got) { Write-Host 'Reload VS Code (Ctrl+Shift+P > Developer: Reload Window) to see them in Past Conversations.' }
 }
 
+# ---------- status ----------
+
+function Invoke-Status {
+    # Every shared chat and how it compares with this computer, plus this project's chats not shared yet.
+    $root = Resolve-DriveRoot
+    $driveChats = Join-Path $root 'claude-chats'
+    $index = Get-LocalChatIndex
+    $rows = @()
+    $onDrive = @{}
+    foreach ($dp in @(Get-ChildItem -LiteralPath $driveChats -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne '_sync-tool' } | Sort-Object Name)) {
+        foreach ($df in @(Get-ChildItem -LiteralPath $dp.FullName -Filter *.jsonl -File | Sort-Object LastWriteTime -Descending)) {
+            $onDrive[$df.BaseName] = $true
+            $lf = $index[$df.BaseName]
+            if ($lf) { $state = Get-SyncState $lf.FullName $df.FullName; $f = $lf } else { $state = 'drive-only'; $f = $df }
+            $rows += [pscustomobject]@{ Project = $dp.Name; File = $f; State = $state }
+        }
+    }
+    # This project's chats that aren't on Drive yet (when run from a project folder, or with -Project).
+    $here = $null
+    if ($Project) { $here = New-LocalProject $Project }
+    elseif (Test-InsideProject) { $here = New-LocalProject (Get-Location).Path }
+    if ($here) {
+        foreach ($lf in @(Get-ChildItem -LiteralPath $here.Dir -Filter *.jsonl -File | Sort-Object LastWriteTime -Descending)) {
+            if (-not $onDrive[$lf.BaseName]) { $rows += [pscustomobject]@{ Project = "$($here.Label) (not shared)"; File = $lf; State = 'not-shared' } }
+        }
+    }
+
+    # Symbols as char codes: Windows PowerShell 5.1 reads a script without a BOM as ANSI, not UTF-8.
+    $look = @{
+        'same'       = @([string][char]0x25CF, 'Green',    'up to date')                    # filled circle
+        'newer'      = @([string][char]0x25B2, 'Cyan',     'newer here: push')              # up triangle
+        'older'      = @([string][char]0x25BC, 'Yellow',   'newer on Drive: pull')          # down triangle
+        'diverged'   = @([string][char]0x00D7, 'Red',      'continued on both computers')   # multiplication sign
+        'drive-only' = @([string][char]0x25CB, 'DarkGray', 'only on Drive')                 # empty circle
+        'not-shared' = @('+',                  'Gray',     'not shared yet')
+    }
+    Write-Host ''
+    Write-Host '  claude-chat-sync' -ForegroundColor Cyan -NoNewline
+    Write-Host ('   status at {0:dd MMM HH:mm}   Drive: {1}' -f (Get-Date), $driveChats) -ForegroundColor DarkGray
+    if (-not $rows) { Write-Host ''; Write-Host '  No shared chats yet. Push some first.'; return }
+    $last = $null
+    foreach ($r in $rows) {
+        if ($r.Project -ne $last) { Write-Host ''; Write-Host "  $($r.Project)" -ForegroundColor White; $last = $r.Project }
+        $l = $look[$r.State]
+        $t = (Get-ChatInfo $r.File.FullName).Title
+        if ($t.Length -gt 44) { $t = $t.Substring(0, 42) + '..' }
+        Write-Host ('    {0}  ' -f $l[0]) -ForegroundColor $l[1] -NoNewline
+        Write-Host ('{0,-44} {1,8}  {2:dd MMM HH:mm}  ' -f $t, (Format-Size $r.File.Length), $r.File.LastWriteTime) -NoNewline
+        Write-Host ('{0,-27}' -f $l[2]) -ForegroundColor $l[1] -NoNewline
+        $tag = $r.File.BaseName.Substring(0, [Math]::Min(8, $r.File.BaseName.Length))
+        if ($r.File.BaseName -eq $env:CLAUDE_CODE_SESSION_ID) { $tag += '  < this chat' }
+        Write-Host (' ' + $tag) -ForegroundColor DarkGray
+    }
+    Write-Host ''
+    Write-Host '  ' -NoNewline
+    foreach ($s in 'same', 'newer', 'older', 'diverged', 'drive-only', 'not-shared') {
+        $n = @($rows | Where-Object { $_.State -eq $s }).Count
+        if ($n -eq 0) { continue }
+        Write-Host ('{0} {1} {2}    ' -f $look[$s][0], $n, $look[$s][2]) -ForegroundColor $look[$s][1] -NoNewline
+    }
+    Write-Host ''
+}
+
 # ---------- main ----------
 
 if (-not $Action) { $Action = ([string](Read-Host 'Type push (send chats to Drive) or pull (get chats from Drive)')).Trim() }
 switch ($Action.ToLower()) {
-    'push'  { Invoke-Push }
-    'pull'  { Invoke-Pull }
-    default { throw "Unknown action '$Action'. Use push or pull." }
+    'push'   { Invoke-Push }
+    'pull'   { Invoke-Pull }
+    'status' { Invoke-Status }
+    default  { throw "Unknown action '$Action'. Use push, pull or status." }
 }

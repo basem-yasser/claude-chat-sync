@@ -6,6 +6,7 @@
   <img alt="Windows, macOS and Linux" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?style=flat-square">
   <img alt="PowerShell 5.1 or later, bash 3.2 or later" src="https://img.shields.io/badge/needs-PowerShell%205.1%2B%20%7C%20bash%203.2%2B-5391FE?style=flat-square">
   <img alt="No install" src="https://img.shields.io/badge/install-none-2dd4bf?style=flat-square">
+  <img alt="Comes with a Claude Code skill" src="https://img.shields.io/badge/Claude%20Code-skill%20included-7c6cf0?style=flat-square">
   <img alt="MIT licence" src="https://img.shields.io/badge/license-MIT-a78bfa?style=flat-square">
 </p>
 
@@ -28,6 +29,8 @@ Claude Code keeps every chat on the computer where it happened, in `~/.claude/pr
 - 🔀 **Mix systems freely.** Windows, macOS and Linux share the same Drive folder, so a chat started on one can carry on on another.
 - 🔄 **Keeps chats current.** Continue a shared chat, and the next push updates it.
 - 🛡️ **Never overwrites newer work.** The newer copy of a chat always wins.
+- 👀 **See everything at a glance.** `status` shows every chat by name and whether it's up to date.
+- 💬 **Or just ask Claude.** With the included skill, say *"push this chat"* in any Claude Code session.
 - ☁️ **Any synced folder.** Google Drive by default; Dropbox, OneDrive or Nextcloud with one option.
 
 ## How it works
@@ -45,6 +48,48 @@ Keep the tool itself **in your Drive** (extract the zip into `My Drive`), and bo
 <p align="center">
   <img src="assets/demo.svg" alt="A push on Windows: pick the project, see its chats, type 1,4; two chats are added and one already on Drive is updated" width="820">
 </p>
+
+## Just ask Claude
+
+The zip comes with a **Claude Code skill**. Install it once per computer, and you never have to leave your chat to sync it:
+
+<p align="center">
+  <img src="assets/skill.svg" alt="In Claude Code the user types push this chat to my Drive; Claude runs status, pushes the chat, and shows which chats are up to date and which are newer on Drive" width="820">
+</p>
+
+Say *"push this chat"*, *"push my chats"* or *"is this chat synced?"*. Claude checks where every chat stands, pushes, and shows you the result. It asks you before it replaces a copy on Drive that was continued on your other computer. It never pulls for you: an open chat would keep writing to its old copy, so close your chats and use Pull.
+
+**Install it** by copying the `skill/chat-sync` folder into `~/.claude/skills/` (do this after the [quick start](#quick-start-windows)):
+
+```powershell
+# Windows (PowerShell)
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\skills" | Out-Null
+Copy-Item -Recurse "G:\My Drive\claude-chat-sync\skill\chat-sync" "$env:USERPROFILE\.claude\skills\"
+```
+
+```bash
+# Linux and macOS (use your Drive folder in place of ~/gdrive)
+mkdir -p ~/.claude/skills && cp -R ~/gdrive/claude-chat-sync/skill/chat-sync ~/.claude/skills/
+```
+
+Start a new Claude Code session, and the skill is there.
+
+## See where every chat stands
+
+`status` lists every shared chat by its name, with its project, size, last change and state. It also lists the chats of the current project that you haven't shared yet. It changes nothing. On Windows, double-click **`Check chats.cmd`**; on Linux and macOS, run `bash claude-chats-sync.sh status`.
+
+<p align="center">
+  <img src="assets/status.svg" alt="The status view: chats grouped by project, each marked up to date, newer here, newer on Drive, continued on both computers, only on Drive or not shared yet, with totals at the bottom" width="820">
+</p>
+
+| Mark | State | What to do |
+|:-:|---|---|
+| ● | Up to date | Nothing |
+| ▲ | Newer here | Push |
+| ▼ | Newer on Drive | Pull |
+| × | Continued on both computers | Pick which copy to keep (see [Troubleshooting](#troubleshooting)) |
+| ○ | Only on Drive | Pull, if you want it on this computer |
+| + | Not shared yet | Push and pick it, or ask Claude to push it |
 
 ## Quick start: Windows
 
@@ -91,9 +136,11 @@ Then run `claude --resume` in the project folder, or reload VS Code, to see the 
 | Send what you did today | Push. Every shared chat you continued is updated, no questions asked |
 | Share another chat | Push, type **y**, then pick the project and the chat |
 | Get the latest on the other computer | Pull there. Every shared project comes along; new ones ask where to go |
+| See what's up to date | Status (`Check chats.cmd`), or ask Claude *"is this chat synced?"* |
+| Send the chat you're in | Ask Claude *"push this chat"*, with the [skill](#just-ask-claude) installed |
 
 > [!IMPORTANT]
-> **Don't continue the same chat on two computers at the same time.** Finish on one, push, let Drive sync, then pull on the other. Two copies that both grew can't be merged. If it happens anyway, Pull spots it, shows both copies, and asks whether to take the Drive copy. If you say yes, it backs up this computer's copy first, so nothing is lost.
+> **Don't continue the same chat on two computers at the same time.** Finish on one, push, let Drive sync, then pull on the other. Two copies that both grew can't be merged. If it happens anyway, Push and Pull both spot it, show both copies and ask which to keep: Pull keeps the Drive copy, Push keeps this computer's. The copy you don't keep is backed up first, so nothing is lost.
 
 ### What gets copied
 
@@ -117,6 +164,9 @@ The double-click files and the menus run the same scripts, which you can also ca
 .\claude-chats-sync.ps1 pull -Project C:\code\my-app        # skip the project menu
 .\claude-chats-sync.ps1 push -Project . -Pick "1,3"         # no questions at all
 .\claude-chats-sync.ps1 push -DriveRoot "$env:USERPROFILE\Dropbox"   # use Dropbox instead
+.\claude-chats-sync.ps1 status                              # where every chat stands
+.\claude-chats-sync.ps1 push -Chat 6082360f                 # just this chat, no questions
+.\claude-chats-sync.ps1 push -All                           # every shared chat, no questions
 ```
 
 ```bash
@@ -125,11 +175,18 @@ bash claude-chats-sync.sh push
 bash claude-chats-sync.sh pull --project ~/code/my-app
 bash claude-chats-sync.sh push --project . --pick "1,3"
 bash claude-chats-sync.sh push --drive ~/Dropbox
+bash claude-chats-sync.sh status
+bash claude-chats-sync.sh push --chat 6082360f
+bash claude-chats-sync.sh push --all
 ```
 
 | Windows | Linux / macOS | What it does |
 |---|---|---|
 | `push` / `pull` | `push` / `pull` | Send chats to Drive, or bring them from Drive. Asked for if left out. |
+| `status` | `status` | Show every shared chat and whether it's up to date, plus this project's chats not shared yet. Changes nothing. |
+| `-Chat` | `--chat` | Push only: just one chat, with no questions. Give its id or the start of it (status shows the first 8 characters), or `current` for the Claude Code session the command runs in. |
+| `-All` | `--all` | Push only: update every shared chat, with no questions. |
+| `-UseLaptop` | `--use-laptop` | Push only: when a chat was continued on both computers, replace the Drive copy without asking. The Drive copy is still backed up first. |
 | `-Project` | `--project` | Work on this project's chats only. If left out, the current folder is used when Claude Code has chats for it; otherwise push updates all your shared chats and pull brings every shared project. |
 | `-DriveRoot` | `--drive` | The synced folder to use. Found on its own where possible, and remembered in `~/.claude/chat-sync-drive.txt`. |
 | `-Pick` | `--pick` | Push only: chat numbers to add, like `1,3` or `2-4`, or `none`. |
@@ -146,6 +203,8 @@ On Windows, if PowerShell says running scripts is disabled, use the `.cmd` files
 | The tool, for your other computer | `My Drive/claude-chats/_sync-tool/` |
 | Which Drive folder to use | `~/.claude/chat-sync-drive.txt` |
 | Projects Pull never asks about (you answered **n**) | `~/.claude/chat-sync-skip.txt`, one name per line; delete a line to be asked again |
+| The Claude Code skill | `~/.claude/skills/chat-sync/SKILL.md` once installed. Each push also keeps a copy in `My Drive/claude-chats/_sync-tool/skill/` |
+| Backups of a copy that wasn't kept | `~/.claude/chat-sync-backups/<date>/` |
 
 Projects are matched by **folder name**, so `C:\code\my-app` on Windows and `~/work/my-app` on Linux share their chats. The other side of that: two different projects with the same folder name would share too.
 
@@ -157,6 +216,7 @@ If you set `CLAUDE_CONFIG_DIR` to move Claude Code's folder, the tool follows it
 - **Never commit chat files to a git repository** or share your `claude-chats` folder. This repo's `.gitignore` blocks `*.jsonl` as a safety net.
 - The tool **only copies files**. It never deletes a chat and never touches your Claude login or settings.
 - Two small scripts with no dependencies. Read them before you run them: [`claude-chats-sync.ps1`](claude-chats-sync.ps1) for Windows, [`claude-chats-sync.sh`](claude-chats-sync.sh) for Linux and macOS.
+- The skill is one text file of instructions, [`skill/chat-sync/SKILL.md`](skill/chat-sync/SKILL.md). It tells Claude to use only the tool's `status` and `push`, to ask you before replacing a copy on Drive, and never to put chats anywhere but your Drive.
 
 ## Troubleshooting
 
