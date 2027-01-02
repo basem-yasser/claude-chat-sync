@@ -33,6 +33,7 @@ $ClaudeProjects = Join-Path $ClaudeHome 'projects'
 $ConfigFile     = Join-Path $ClaudeHome 'chat-sync-drive.txt'
 $SkipFile       = Join-Path $ClaudeHome 'chat-sync-skip.txt'   # Drive projects pull should never ask about
 $NoQuestions    = [bool]($Chat -or $All)                        # for scripts and Claude Code: never wait for an answer
+$ToolVersion    = '1.7'   # the release. Raise it with every change, here and in the .sh: push won't put an older tool over a newer one
 
 # ---------- helpers ----------
 
@@ -210,6 +211,40 @@ function Read-FileEnd([string]$Path, [int]$Count) {
     } finally { $fs.Dispose() }
 }
 
+function Get-LastMessageTime([string]$Path) {
+    # When the last message in a chat was sent, or $null if that can't be read. The file's own time
+    # doesn't tell: just opening a chat in Claude Code changes it. Nor do the lines Claude Code adds by itself
+    # when it reopens an interrupted chat (isMeta, <synthetic>).
+    $size = (Get-Item -LiteralPath $Path).Length
+    foreach ($count in 256KB, 4MB, 64MB) {   # from the end of the file; further back only when needed
+        $lines = (Read-FileEnd $Path $count).Split([char]10)
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            if ($lines[$i] -cnotmatch '"type":"(user|assistant)"' -or
+                $lines[$i].Contains('"isMeta":true') -or $lines[$i].Contains('"model":"<synthetic>"')) { continue }
+            $times = [regex]::Matches($lines[$i], '"timestamp":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[.\d]*Z"')
+            if ($times.Count -eq 0) { continue }
+            # What a tool was given comes before the message's own time, and what it returned comes after.
+            $n = if ($lines[$i].Contains('"type":"assistant"')) { $times.Count - 1 } else { 0 }
+            return [DateTimeOffset]::Parse($times[$n].Groups[1].Value + 'Z', [Globalization.CultureInfo]::InvariantCulture).LocalDateTime
+        }
+        if ($count -ge $size) { break }
+    }
+    return $null
+}
+
+function Get-ChatTime([System.IO.FileInfo]$File) {
+    # For lists: when the last message was sent, or the file's own time if that can't be read.
+    $t = Get-LastMessageTime $File.FullName
+    if ($t) { return $t }
+    return $File.LastWriteTime
+}
+
+function Format-LastMessage([System.IO.FileInfo]$File) {
+    $t = Get-LastMessageTime $File.FullName
+    if ($t) { return 'last message {0:dd MMM HH:mm}' -f $t }
+    return 'last changed {0:dd MMM HH:mm}' -f $File.LastWriteTime
+}
+
 function Get-SyncState([string]$From, [string]$To) {
     # Compares what is inside the two copies, not file times (an open chat keeps getting a new time).
     # A chat file only grows, so when one copy is the start of the other, the longer one is ahead.
@@ -272,12 +307,17 @@ function Test-InsideProject {
 }
 
 function Get-LocalChatIndex {
-    # chat id -> chat file, across every project on this computer (the newest copy if one is in two places)
+    # chat id -> chat file, across every project on this computer. If a chat is in two places: the copy with the
+    # newest message (not the newest file: just opening a chat changes that), then the longer one.
     $index = @{}
     foreach ($d in (Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue)) {
         foreach ($f in (Get-ChildItem -LiteralPath $d.FullName -Filter *.jsonl -File -ErrorAction SilentlyContinue)) {
             $old = $index[$f.BaseName]
-            if (-not $old -or $f.LastWriteTimeUtc -gt $old.LastWriteTimeUtc) { $index[$f.BaseName] = $f }
+            if ($old) {
+                $t = Get-ChatTime $f; $oldTime = Get-ChatTime $old
+                if ($t -lt $oldTime -or ($t -eq $oldTime -and $f.Length -le $old.Length)) { continue }
+            }
+            $index[$f.BaseName] = $f
         }
     }
     return $index
@@ -291,8 +331,8 @@ function Send-DivergedChat([string]$Id, [string]$LocalDir, [string]$DriveDir, [s
     $lf = Get-Item -LiteralPath (Join-Path $LocalDir "$Id.jsonl")
     Write-Host ''
     Write-Host "'$Title' ($name) was continued on both computers. Only one copy can be kept:" -ForegroundColor Yellow
-    Write-Host ('    Drive:        {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $df.Length), $df.LastWriteTime)
-    Write-Host ('    This laptop:  {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $lf.Length), $lf.LastWriteTime)
+    Write-Host ('    Drive:        {0,8}, {1}' -f (Format-Size $df.Length), (Format-LastMessage $df))
+    Write-Host ('    This laptop:  {0,8}, {1}' -f (Format-Size $lf.Length), (Format-LastMessage $lf))
     if ($UseLaptop) { $ans = 'y' }
     elseif ($NoQuestions) {
         Write-Host '  Not sent. To replace the Drive copy with this one (Drive''s copy is backed up first),' -ForegroundColor Yellow
@@ -345,6 +385,19 @@ function Update-SharedChats([string]$DriveChats) {
     return $true
 }
 
+function Get-ToolVersion([string]$Dir) {
+    # The version of the tool in a folder (the higher of its two scripts). 0.0 if none, or from before v1.7, which had no number.
+    $best = [version]'0.0'
+    foreach ($name in 'claude-chats-sync.ps1', 'claude-chats-sync.sh') {
+        $f = Join-Path $Dir $name
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        foreach ($line in (Get-Content -LiteralPath $f -TotalCount 100)) {
+            if ($line -match '^\$?TOOL_?VERSION\s*=\s*[''"](\d+(\.\d+)+)[''"]' -and [version]$Matches[1] -gt $best) { $best = [version]$Matches[1] }
+        }
+    }
+    return $best
+}
+
 function Copy-ToolToDrive([string]$DriveChats) {
     # Keep a copy of this tool on Drive so the other computer can run it from there.
     # Not needed when it already runs from inside the Drive (e.g. My Drive\claude-chat-sync).
@@ -353,6 +406,13 @@ function Copy-ToolToDrive([string]$DriveChats) {
     $driveRoot = (Split-Path $DriveChats -Parent).TrimEnd('\') + '\'
     if ($here.StartsWith($driveRoot, [StringComparison]::OrdinalIgnoreCase)) { return }
     $toolDir = Join-Path $DriveChats '_sync-tool'
+    $onDrive = Get-ToolVersion $toolDir
+    if ($onDrive -gt [version]$ToolVersion) {
+        Write-Host ''
+        Write-Host "This tool is out of date: it is version $ToolVersion, and Drive has $onDrive. Drive's copy was not replaced." -ForegroundColor Yellow
+        Write-Host "To update, copy everything in $toolDir into $PSScriptRoot" -ForegroundColor Yellow
+        return
+    }
     New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
     Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object { $_.Extension -in '.ps1', '.cmd', '.sh', '.txt' } |
         Copy-Item -Destination $toolDir -Force
@@ -400,15 +460,17 @@ function Invoke-PushProject {
     $driveDir = Join-Path $driveChats $local.Label
     New-Item -ItemType Directory -Force -Path $driveDir | Out-Null
 
-    $chats = @(Get-ChildItem -LiteralPath $local.Dir -Filter *.jsonl -File | Sort-Object LastWriteTime -Descending)
+    $chats = @(Get-ChildItem -LiteralPath $local.Dir -Filter *.jsonl -File |
+        ForEach-Object { [pscustomobject]@{ File = $_; Time = (Get-ChatTime $_) } } | Sort-Object Time -Descending)
     if ($chats.Count -eq 0) { Write-Host "No chats for $($local.Path) on this laptop."; return }
 
     Write-Host ''
     Write-Host "Chats for $($local.Path) on this laptop:" -ForegroundColor Cyan
     $rows = @()
     $i = 0
-    foreach ($c in $chats) {
+    foreach ($chatRow in $chats) {
         $i++
+        $c = $chatRow.File
         $id = [IO.Path]::GetFileNameWithoutExtension($c.Name)
         $state = Get-SyncState $c.FullName (Join-Path $driveDir $c.Name)
         $info = Get-ChatInfo $c.FullName
@@ -419,7 +481,7 @@ function Invoke-PushProject {
             'older'   { $tag = '[Drive copy is newer - pull first]'; $color = 'Yellow' }
             'diverged' { $tag = '[continued on both computers]';      $color = 'Yellow' }
         }
-        Write-Host ('  {0,2}) {1:dd MMM HH:mm}  {2,8}  {3}  {4}' -f $i, $c.LastWriteTime, (Format-Size $c.Length), $info.Title, $tag) -ForegroundColor $color
+        Write-Host ('  {0,2}) {1:dd MMM HH:mm}  {2,8}  {3}  {4}' -f $i, $chatRow.Time, (Format-Size $c.Length), $info.Title, $tag) -ForegroundColor $color
         $rows += [pscustomobject]@{ N = $i; Id = $id; State = $state; Title = $info.Title }
     }
 
@@ -531,8 +593,8 @@ function Sync-ProjectFromDrive([string]$DriveDir, $Local, [hashtable]$Result) {
                 $lf = Get-Item -LiteralPath (Join-Path $Local.Dir $c.Name)
                 Write-Host ''
                 Write-Host "'$title' ($name) was continued on both computers. Only one copy can be kept:" -ForegroundColor Yellow
-                Write-Host ('    Drive:        {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $c.Length), $c.LastWriteTime)
-                Write-Host ('    This laptop:  {0,8}, last changed {1:dd MMM HH:mm}' -f (Format-Size $lf.Length), $lf.LastWriteTime)
+                Write-Host ('    Drive:        {0,8}, {1}' -f (Format-Size $c.Length), (Format-LastMessage $c))
+                Write-Host ('    This laptop:  {0,8}, {1}' -f (Format-Size $lf.Length), (Format-LastMessage $lf))
                 $openMins = ((Get-Date) - $lf.LastWriteTime).TotalMinutes
                 if ($openMins -lt 10) {
                     Write-Host ('    This chat changed {0:N0} min ago here: if it is open in Claude Code, close it first,' -f $openMins) -ForegroundColor Yellow
@@ -560,25 +622,56 @@ function Write-PullResult([hashtable]$Result) {
     if ($Result.Same) { Write-Host "  $($Result.Same) chat(s) already up to date." -ForegroundColor DarkGray }
 }
 
-function Find-LocalForDriveProject([System.IO.DirectoryInfo]$DriveProject, [hashtable]$Index, [object[]]$LocalProjects) {
+function Get-DriveProjectOrigin([System.IO.DirectoryInfo]$DriveProject) {
+    # The folder a Drive project has on the other computer: a chat's path that ends in the project's name,
+    # else the first chat's (a chat can be stored under a project it didn't start in).
+    # Not a chat started inside the Drive chat folder itself: that is no place to pull to.
+    $first = $null
+    foreach ($c in (Get-ChildItem -LiteralPath $DriveProject.FullName -Filter *.jsonl -File)) {
+        $cwd = (Get-ChatInfo $c.FullName).Cwd
+        if (-not $cwd -or $cwd -match '[\\/]claude-chats[\\/][^\\/]+[\\/]?$') { continue }
+        if ((Get-PathLeaf $cwd) -ieq $DriveProject.Name) { return $cwd }
+        if (-not $first) { $first = $cwd }
+    }
+    return $first
+}
+
+function Find-LocalForDriveProject([System.IO.DirectoryInfo]$DriveProject, [object[]]$DriveProjects, [object[]]$LocalProjects) {
     # Where a Drive project's chats belong on this computer, or $null if it is new here.
+    # A chat can be stored under two Drive projects, so one that is already here doesn't settle it alone:
+    # count the chats each folder here has, and how many of those are in no other Drive project.
     $chats = @(Get-ChildItem -LiteralPath $DriveProject.FullName -Filter *.jsonl -File)
-    # 1. One of its chats is already here: use that folder.
+    $others = @($DriveProjects | Where-Object { $_.FullName -ne $DriveProject.FullName })
+    $nameEnd = '-' + (ConvertTo-ClaudeFolderName $DriveProject.Name)
+    $rows = @(foreach ($lp in $LocalProjects) {
+        [pscustomobject]@{ Dir = $lp.Dir; Label = $DriveProject.Name; Path = $(if ($lp.Path) { $lp.Path } else { $lp.Dir })
+                           Foreign = $lp.Foreign -or -not $lp.Path; Named = $false; Here = 0; Own = 0 }
+    })
     foreach ($c in $chats) {
-        $lf = $Index[$c.BaseName]
-        if ($lf) {
-            $p = ($LocalProjects | Where-Object { $_.Dir -eq $lf.DirectoryName } | Select-Object -First 1).Path
-            if (-not $p) { $p = $lf.DirectoryName }
-            return [pscustomobject]@{ Dir = $lf.DirectoryName; Label = $DriveProject.Name; Path = $p }
+        $shared = [bool]($others | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName $c.Name) })
+        foreach ($r in $rows) {
+            if (Test-Path -LiteralPath (Join-Path $r.Dir $c.Name)) { $r.Here++; if (-not $shared) { $r.Own++ } }
         }
     }
-    # 2. Exactly one project here has the same folder name.
-    $same = @($LocalProjects | Where-Object { $_.Path -and (Get-PathLeaf $_.Path) -ieq $DriveProject.Name })
-    if ($same.Count -eq 1) { return [pscustomobject]@{ Dir = $same[0].Dir; Label = $DriveProject.Name; Path = $same[0].Path } }
-    # 3. The folder it came from on the other computer exists here too.
-    $cwd = (Get-ChatInfo $chats[0].FullName).Cwd
-    if ($cwd -and $cwd -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $cwd -PathType Container)) { return New-LocalProject $cwd }
-    return $null
+    foreach ($r in $rows) {
+        $r.Named = (Get-PathLeaf $r.Path) -ieq $DriveProject.Name
+        # With only chats from another computer, the path is that computer's: the folder here must have the name too.
+        if ($r.Foreign) { $r.Named = $r.Named -and (Split-Path -Leaf $r.Dir).EndsWith($nameEnd, [StringComparison]::OrdinalIgnoreCase) }
+    }
+    # 1. The folder with most of the chats that are only in this Drive project; one with the project's name comes first.
+    $named = @($rows | Where-Object { $_.Named })
+    $hit = $named | Where-Object { $_.Own } | Sort-Object Own -Descending | Select-Object -First 1
+    if (-not $hit) { $hit = $rows | Where-Object { $_.Own } | Sort-Object Own -Descending | Select-Object -First 1 }
+    # 2. The folder with the project's name that has most of its other chats.
+    if (-not $hit) { $hit = $named | Where-Object { $_.Here } | Sort-Object Here -Descending | Select-Object -First 1 }
+    # 3. Exactly one project here has the same name.
+    if (-not $hit -and $named.Count -eq 1) { $hit = $named[0] }
+    if ($hit) { return $hit }
+    # 4. The folder it came from on the other computer exists here too.
+    $from = Get-DriveProjectOrigin $DriveProject
+    if ($from -match '^[A-Za-z]:\\' -and (Get-PathLeaf $from) -ieq $DriveProject.Name -and (Test-Path -LiteralPath $from -PathType Container)) { return New-LocalProject $from }
+    # 5. One folder already has every chat: nothing new to place, so no need to ask.
+    return ($rows | Where-Object { $_.Here -eq $chats.Count } | Select-Object -First 1)
 }
 
 function Invoke-Pull {
@@ -593,18 +686,21 @@ function Invoke-Pull {
 
     $never = @()
     if (Test-Path -LiteralPath $SkipFile) { $never = @(Get-Content -LiteralPath $SkipFile | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-    $index = Get-LocalChatIndex
-    $localProjects = @(Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-        [pscustomobject]@{ Dir = $_.FullName; Path = (Get-ProjectPathFromChats $_.FullName).Path } })
+    # Not the chats made by opening Claude Code inside the Drive chat folder itself: that is no place to pull to.
+    $inDrive = @($driveProjects | ForEach-Object { ConvertTo-ClaudeFolderName $_.FullName })
+    $localProjects = @(Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $inDrive -notcontains $_.Name } | ForEach-Object {
+            $pp = Get-ProjectPathFromChats $_.FullName
+            [pscustomobject]@{ Dir = $_.FullName; Path = $pp.Path; Foreign = $pp.Foreign } })
     $result = @{ Got = @(); NewerHere = @(); Same = 0 }
     $notNow = @()
 
     foreach ($dp in $driveProjects) {
-        $local = Find-LocalForDriveProject $dp $index $localProjects
+        $local = Find-LocalForDriveProject $dp $driveProjects $localProjects
         if (-not $local) {
             if ($never -contains $dp.Name) { continue }
             $chats = @(Get-ChildItem -LiteralPath $dp.FullName -Filter *.jsonl -File)
-            $from = (Get-ChatInfo $chats[0].FullName).Cwd
+            $from = Get-DriveProjectOrigin $dp
             Write-Host ''
             Write-Host ("New on Drive: {0}  ({1} chat(s), from {2} on the other computer)" -f $dp.Name, $chats.Count, $from) -ForegroundColor Cyan
             $ans = ([string](Read-Host '  Folder for it on this computer (Enter = not now, n = never ask again)')).Trim().Trim('"')
@@ -663,21 +759,21 @@ function Invoke-Status {
     $rows = @()
     $onDrive = @{}
     foreach ($dp in @(Get-ChildItem -LiteralPath $driveChats -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne '_sync-tool' } | Sort-Object Name)) {
-        foreach ($df in @(Get-ChildItem -LiteralPath $dp.FullName -Filter *.jsonl -File | Sort-Object LastWriteTime -Descending)) {
+        $rows += @(foreach ($df in @(Get-ChildItem -LiteralPath $dp.FullName -Filter *.jsonl -File)) {
             $onDrive[$df.BaseName] = $true
             $lf = $index[$df.BaseName]
             if ($lf) { $state = Get-SyncState $lf.FullName $df.FullName; $f = $lf } else { $state = 'drive-only'; $f = $df }
-            $rows += [pscustomobject]@{ Project = $dp.Name; File = $f; State = $state }
-        }
+            [pscustomobject]@{ Project = $dp.Name; File = $f; State = $state; Time = (Get-ChatTime $f) }
+        }) | Sort-Object Time -Descending
     }
     # This project's chats that aren't on Drive yet (when run from a project folder, or with -Project).
     $here = $null
     if ($Project) { $here = New-LocalProject $Project }
     elseif (Test-InsideProject) { $here = New-LocalProject (Get-Location).Path }
     if ($here) {
-        foreach ($lf in @(Get-ChildItem -LiteralPath $here.Dir -Filter *.jsonl -File | Sort-Object LastWriteTime -Descending)) {
-            if (-not $onDrive[$lf.BaseName]) { $rows += [pscustomobject]@{ Project = "$($here.Label) (not shared)"; File = $lf; State = 'not-shared' } }
-        }
+        $rows += @(foreach ($lf in @(Get-ChildItem -LiteralPath $here.Dir -Filter *.jsonl -File)) {
+            if (-not $onDrive[$lf.BaseName]) { [pscustomobject]@{ Project = "$($here.Label) (not shared)"; File = $lf; State = 'not-shared'; Time = (Get-ChatTime $lf) } }
+        }) | Sort-Object Time -Descending
     }
 
     # Symbols as char codes: Windows PowerShell 5.1 reads a script without a BOM as ANSI, not UTF-8.
@@ -690,7 +786,7 @@ function Invoke-Status {
         'not-shared' = @('+',                  'Gray',     'not shared yet')
     }
     Write-Host ''
-    Write-Host '  claude-chat-sync' -ForegroundColor Cyan -NoNewline
+    Write-Host "  claude-chat-sync $ToolVersion" -ForegroundColor Cyan -NoNewline
     Write-Host ('   status at {0:dd MMM HH:mm}   Drive: {1}' -f (Get-Date), $driveChats) -ForegroundColor DarkGray
     if (-not $rows) { Write-Host ''; Write-Host '  No shared chats yet. Push some first.'; return }
     $last = $null
@@ -700,7 +796,7 @@ function Invoke-Status {
         $t = (Get-ChatInfo $r.File.FullName).Title
         if ($t.Length -gt 44) { $t = $t.Substring(0, 42) + '..' }
         Write-Host ('    {0}  ' -f $l[0]) -ForegroundColor $l[1] -NoNewline
-        Write-Host ('{0,-44} {1,8}  {2:dd MMM HH:mm}  ' -f $t, (Format-Size $r.File.Length), $r.File.LastWriteTime) -NoNewline
+        Write-Host ('{0,-44} {1,8}  {2:dd MMM HH:mm}  ' -f $t, (Format-Size $r.File.Length), $r.Time) -NoNewline
         Write-Host ('{0,-27}' -f $l[2]) -ForegroundColor $l[1] -NoNewline
         $tag = $r.File.BaseName.Substring(0, [Math]::Min(8, $r.File.BaseName.Length))
         if ($r.File.BaseName -eq $env:CLAUDE_CODE_SESSION_ID) { $tag += '  < this chat' }
@@ -719,6 +815,7 @@ function Invoke-Status {
 # ---------- main ----------
 
 if (-not $Action) { $Action = ([string](Read-Host 'Type push (send chats to Drive) or pull (get chats from Drive)')).Trim() }
+if ($Action -in 'push', 'pull') { Write-Host "claude-chat-sync $ToolVersion" -ForegroundColor DarkGray }   # status shows it in its heading
 switch ($Action.ToLower()) {
     'push'   { Invoke-Push }
     'pull'   { Invoke-Pull }

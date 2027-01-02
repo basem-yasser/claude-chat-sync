@@ -64,7 +64,7 @@ want updated and double-click **Pull Claude chats** (or run `pull` in a terminal
 | not shared yet | A chat of this project that was never pushed | Push it if the user asks |
 
 **Continued on both computers:** only one copy can be kept. Never pass `-UseLaptop` /
-`--use-laptop` on your own. Tell the user what each copy has (sizes and last-changed times
+`--use-laptop` on your own. Tell the user what each copy has (sizes and last-message times
 are in the push output), say the copy that isn't kept is backed up in
 `~/.claude/chat-sync-backups`, and ask: "Replace the Drive copy of <name> with this
 computer's copy?" Only after a clear yes, run `push -Chat <id> -UseLaptop`

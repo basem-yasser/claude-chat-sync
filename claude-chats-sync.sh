@@ -21,6 +21,7 @@ CLAUDE_PROJECTS="$CLAUDE_HOME/projects"
 CONFIG_FILE="$CLAUDE_HOME/chat-sync-drive.txt"
 SKIP_FILE="$CLAUDE_HOME/chat-sync-skip.txt"   # Drive projects pull should never ask about
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+TOOL_VERSION="1.7"   # the release. Raise it with every change, here and in the .ps1: push won't put an older tool over a newer one
 
 ACTION=""; PROJECT=""; DRIVE_ROOT=""; PICK=""; PICK_SET=0; CHAT=""; ALL=0; USE_LAPTOP=0; NO_QUESTIONS=0
 
@@ -205,6 +206,39 @@ resolve_drive_root() {
     echo "${C_DIM}Using synced folder: $DRIVE_ROOT${C_OFF}"
 }
 
+last_message_time() {  # when the last message in a chat was sent (epoch), or nothing if that can't be read
+    # The file's own time doesn't tell: just opening a chat in Claude Code changes it. Nor do the lines Claude Code
+    # adds by itself when it reopens an interrupted chat (isMeta, <synthetic>).
+    local size count line t
+    size=$(fsize "$1")
+    for count in 262144 4194304 67108864; do   # from the end of the file; further back only when needed
+        line=$(tail -c "$count" "$1" | grep -aE '"type":"(user|assistant)"' | grep -avE '"isMeta":true|"model":"<synthetic>"' \
+            | grep -aE '"timestamp":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z"' | tail -n 1)
+        if [ -n "$line" ]; then
+            t=$(printf '%s\n' "$line" | grep -aoE '"timestamp":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z"' | cut -c 14-32)
+            # What a tool was given comes before the message's own time, and what it returned comes after.
+            case "$line" in
+                *'"type":"assistant"'*) t=$(printf '%s\n' "$t" | tail -n 1) ;;
+                *)                      t=$(printf '%s\n' "$t" | head -n 1) ;;
+            esac
+            date -u -d "${t}Z" '+%s' 2>/dev/null || date -j -u -f '%Y-%m-%dT%H:%M:%S' "$t" '+%s' 2>/dev/null   # GNU, then BSD/macOS
+            return
+        fi
+        if [ "$count" -ge "$size" ]; then return; fi
+    done
+}
+
+chat_time() {  # for lists: when the last message was sent, or the file's own time if that can't be read (epoch)
+    local t; t=$(last_message_time "$1")
+    if [ -n "$t" ]; then printf '%s' "$t"; else mtime "$1"; fi
+}
+
+fmt_last_message() {
+    local t; t=$(last_message_time "$1")
+    if [ -n "$t" ]; then printf 'last message %s' "$(fmt_time "$t")"
+    else printf 'last changed %s' "$(fmt_time "$(mtime "$1")")"; fi
+}
+
 sync_state() {
     # Compares what is inside the two copies, not file times (an open chat keeps getting a new time).
     # A chat file only grows, so when one copy is the start of the other, the longer one is ahead.
@@ -261,8 +295,16 @@ inside_project() {  # true when run from a project folder that has Claude Code c
     [ -n "$(find_project_dir "$(encode "$(pwd -P)")")" ]
 }
 
-local_chat_file() {  # the newest copy of a chat on this computer, in any project
-    ls -1t "$CLAUDE_PROJECTS"/*/"$1.jsonl" 2>/dev/null | head -n 1
+local_chat_file() {  # a chat's file on this computer, in any project. If it is in two places: the copy with the
+    # newest message (not the newest file: just opening a chat changes that), then the longer one.
+    local f t s best="" best_t=0 best_s=0
+    set -- "$CLAUDE_PROJECTS"/*/"$1.jsonl"
+    if [ $# -eq 1 ]; then if [ -f "$1" ]; then printf '%s' "$1"; fi; return; fi
+    for f in "$@"; do
+        t=$(chat_time "$f"); s=$(fsize "$f")
+        if [ "$t" -gt "$best_t" ] || { [ "$t" -eq "$best_t" ] && [ "$s" -gt "$best_s" ]; }; then best="$f"; best_t=$t; best_s=$s; fi
+    done
+    printf '%s' "$best"
 }
 
 send_diverged() {  # id, local folder, drive folder, title: the chat was continued on both computers
@@ -273,8 +315,8 @@ send_diverged() {  # id, local folder, drive folder, title: the chat was continu
     SENT_BACKUP=""
     echo
     echo "${C_YELLOW}'$title' ($name) was continued on both computers. Only one copy can be kept:${C_OFF}"
-    printf '    Drive:          %8s, last changed %s\n' "$(fmt_size "$(fsize "$dd/$id.jsonl")")" "$(fmt_time "$(mtime "$dd/$id.jsonl")")"
-    printf '    This computer:  %8s, last changed %s\n' "$(fmt_size "$(fsize "$ld/$id.jsonl")")" "$(fmt_time "$(mtime "$ld/$id.jsonl")")"
+    printf '    Drive:          %8s, %s\n' "$(fmt_size "$(fsize "$dd/$id.jsonl")")" "$(fmt_last_message "$dd/$id.jsonl")"
+    printf '    This computer:  %8s, %s\n' "$(fmt_size "$(fsize "$ld/$id.jsonl")")" "$(fmt_last_message "$ld/$id.jsonl")"
     if [ "$USE_LAPTOP" -eq 1 ]; then ans=y
     elif [ "$NO_QUESTIONS" -eq 1 ]; then
         echo "${C_YELLOW}  Not sent. To replace the Drive copy with this one (Drive's copy is backed up first),${C_OFF}"
@@ -325,11 +367,30 @@ update_shared_chats() {  # sends every chat already on Drive that was continued 
     fi
 }
 
+tool_version() {  # the version of the tool in a folder (the higher of its two scripts); 0.0 if none, or from before v1.7
+    local f
+    {
+        echo 0.0
+        for f in "$1/claude-chats-sync.ps1" "$1/claude-chats-sync.sh"; do
+            if [ -f "$f" ]; then head -n 100 "$f" | sed -nE "s/^(\\\$ToolVersion|TOOL_VERSION) *= *['\"]([0-9]+(\.[0-9]+)+)['\"].*/\2/p"; fi
+        done
+    } | highest_version
+}
+
+highest_version() { sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1; }
+
 copy_tool_to_drive() {  # keep a copy of this tool on Drive so the other computer can run it from there
-    local tool_dir="$1/_sync-tool" f drive_root
+    local tool_dir="$1/_sync-tool" f drive_root on_drive
     # Not needed when it already runs from inside the Drive (e.g. My Drive/claude-chat-sync).
     drive_root=$(abs_path "$(dirname "$1")")
     case "$(lower "$SCRIPT_DIR/")" in "$(lower "${drive_root%/}/")"*) return ;; esac
+    on_drive=$(tool_version "$tool_dir")
+    if [ "$on_drive" != "$TOOL_VERSION" ] && [ "$(printf '%s\n' "$on_drive" "$TOOL_VERSION" | highest_version)" = "$on_drive" ]; then
+        echo
+        echo "${C_YELLOW}This tool is out of date: it is version $TOOL_VERSION, and Drive has $on_drive. Drive's copy was not replaced.${C_OFF}"
+        echo "${C_YELLOW}To update, copy everything in $tool_dir into $SCRIPT_DIR${C_OFF}"
+        return
+    fi
     if [ -d "$SCRIPT_DIR" ]; then
         mkdir -p "$tool_dir"
         for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.ps1 "$SCRIPT_DIR"/*.cmd "$SCRIPT_DIR"/*.txt; do
@@ -381,14 +442,16 @@ do_push_project() {
     local drive_dir="$drive_chats/$LOCAL_LABEL"
     mkdir -p "$drive_dir" || die "Could not create $drive_dir"
 
-    local n=0 f id p st title tag col i
+    local n=0 f id p st title tag col i time
     local -a ids states titles added updated
-    local chats; chats=$(list_chats "$LOCAL_DIR")
+    local chats   # time:file, newest message first
+    chats=$(for f in $(list_chats "$LOCAL_DIR"); do printf '%s:%s\n' "$(chat_time "$LOCAL_DIR/$f")" "$f"; done | sort -rn)
     if [ -z "$chats" ]; then echo "No chats for $LOCAL_PATH on this computer."; return; fi
 
     echo
     echo "${C_CYAN}Chats for $LOCAL_PATH on this computer:${C_OFF}"
     for f in $chats; do
+        time="${f%%:*}"; f="${f#*:}"
         n=$((n + 1)); id="${f%.jsonl}"; p="$LOCAL_DIR/$f"
         st=$(sync_state "$p" "$drive_dir/$f")
         title=$(chat_title "$p")
@@ -399,7 +462,7 @@ do_push_project() {
             older)   tag="[Drive copy is newer - pull first]"; col="$C_YELLOW" ;;
             diverged) tag="[continued on both computers]";      col="$C_YELLOW" ;;
         esac
-        printf '%s  %2d) %s  %8s  %s  %s%s\n' "$col" "$n" "$(fmt_time "$(mtime "$p")")" \
+        printf '%s  %2d) %s  %8s  %s  %s%s\n' "$col" "$n" "$(fmt_time "$time")" \
             "$(fmt_size "$(fsize "$p")")" "$title" "$tag" "$C_OFF"
         ids[$n]="$id"; states[$n]="$st"; titles[$n]="$title"
     done
@@ -532,44 +595,92 @@ write_pull_result() {
     if [ "$PULL_SAME" -gt 0 ]; then echo "${C_DIM}  $PULL_SAME chat(s) already up to date.${C_OFF}"; fi
 }
 
-load_local_projects() {  # LP_DIRS / LP_PATHS: every project on this computer and the path it belongs to
-    local name d
-    LP_DIRS=(); LP_PATHS=(); LP_N=0
+load_local_projects() {  # drive chats folder -> every project on this computer: LP_DIRS, LP_PATHS (the path it belongs to),
+    # LP_FOREIGN (1 = that path is another computer's), LP_NAMES and LP_LOW_DIRS (path and folder names, lower case)
+    local name d in_drive=" "
+    for d in "$1"/*/; do in_drive="$in_drive$(lower "$(encode "$(abs_path "$d")")") "; done
+    LP_DIRS=(); LP_PATHS=(); LP_FOREIGN=(); LP_NAMES=(); LP_LOW_DIRS=(); LP_N=0
     for name in $(ls -1 "$CLAUDE_PROJECTS" 2>/dev/null); do
         d="$CLAUDE_PROJECTS/$name"
         if [ ! -d "$d" ]; then continue; fi
+        # Not the chats made by opening Claude Code inside the Drive chat folder itself: that is no place to pull to.
+        LP_LOW_DIRS[$LP_N]=$(lower "$name")
+        case "$in_drive" in *" ${LP_LOW_DIRS[$LP_N]} "*) continue ;; esac
         project_path_for_dir "$d"
-        LP_DIRS[$LP_N]="$d"; LP_PATHS[$LP_N]="$PP_PATH"; LP_N=$((LP_N + 1))
+        LP_DIRS[$LP_N]="$d"; LP_PATHS[$LP_N]="$PP_PATH"; LP_NAMES[$LP_N]=$(lower "$(leaf "$PP_PATH")")
+        LP_FOREIGN[$LP_N]="$PP_FOREIGN"; if [ -z "$PP_PATH" ]; then LP_FOREIGN[$LP_N]=1; fi
+        LP_N=$((LP_N + 1))
     done
 }
 
-find_local_for_drive_project() {  # sets LOCAL_DIR / LOCAL_PATH / LOCAL_LABEL; fails if the project is new here
-    local dp="$1" name f lf i hits=0 hit=-1 cwd
-    name=$(basename "$dp")
-    # 1. One of its chats is already here: use that folder.
-    for f in $(list_chats "$dp"); do
-        lf=$(local_chat_file "${f%.jsonl}")
-        if [ -n "$lf" ]; then
-            LOCAL_DIR=$(dirname "$lf"); LOCAL_LABEL="$name"; LOCAL_PATH="$LOCAL_DIR"
-            i=0; while [ "$i" -lt "$LP_N" ]; do
-                if [ "${LP_DIRS[$i]}" = "$LOCAL_DIR" ] && [ -n "${LP_PATHS[$i]}" ]; then LOCAL_PATH="${LP_PATHS[$i]}"; fi
-                i=$((i + 1))
-            done
-            return 0
-        fi
+drive_project_origin() {  # the folder a Drive project has on the other computer: a chat's path that ends in the
+    # project's name, else the first chat's (a chat can be stored under a project it didn't start in).
+    # Not a chat started inside the Drive chat folder itself: that is no place to pull to.
+    local name f c first=""
+    name=$(lower "$(basename "$1")")
+    for f in $(list_chats "$1"); do
+        c=$(chat_cwd "$1/$f")
+        if [ -z "$c" ] || printf '%s' "$c" | grep -qE '[\\/]claude-chats[\\/][^\\/]+[\\/]?$'; then continue; fi
+        if [ "$(lower "$(leaf "$c")")" = "$name" ]; then printf '%s' "$c"; return; fi
+        if [ -z "$first" ]; then first="$c"; fi
     done
-    # 2. Exactly one project here has the same folder name.
+    printf '%s' "$first"
+}
+
+find_local_for_drive_project() {  # sets LOCAL_DIR / LOCAL_PATH / LOCAL_LABEL; fails if the project is new here
+    # A chat can be stored under two Drive projects, so one that is already here doesn't settle it alone:
+    # count the chats each folder here has, and how many of those are in no other Drive project.
+    local dp="$1" name low_name name_end f pd i total=0 shared named from
+    local names=0 a_named=-1 best_named=-1 best_named_n=0 named_own=-1 named_own_n=0 best_own=-1 best_own_n=0 has_all=-1
+    local -a here own
+    name=$(basename "$dp"); low_name=$(lower "$name"); name_end="-$(lower "$(encode "$name")")"
+    for f in $(list_chats "$dp"); do
+        total=$((total + 1)); shared=0
+        for pd in "${dp%/*}"/*/; do
+            if [ "${pd%/}" != "$dp" ] && [ -f "$pd$f" ]; then shared=1; fi
+        done
+        i=0; while [ "$i" -lt "$LP_N" ]; do
+            if [ -f "${LP_DIRS[$i]}/$f" ]; then
+                here[$i]=$((${here[$i]:-0} + 1))
+                if [ "$shared" -eq 0 ]; then own[$i]=$((${own[$i]:-0} + 1)); fi
+            fi
+            i=$((i + 1))
+        done
+    done
     i=0; while [ "$i" -lt "$LP_N" ]; do
-        if [ -n "${LP_PATHS[$i]}" ] && [ "$(lower "$(leaf "${LP_PATHS[$i]}")")" = "$(lower "$name")" ]; then
-            hits=$((hits + 1)); hit=$i
+        named=0
+        if [ "${LP_NAMES[$i]}" = "$low_name" ]; then named=1; fi
+        # With only chats from another computer, the path is that computer's: the folder here must have the name too.
+        if [ "${LP_FOREIGN[$i]}" -eq 1 ]; then
+            case "${LP_LOW_DIRS[$i]}" in *"$name_end") ;; *) named=0 ;; esac
         fi
+        if [ "$named" -eq 1 ]; then
+            names=$((names + 1)); a_named=$i
+            if [ "${own[$i]:-0}" -gt "$named_own_n" ]; then named_own=$i; named_own_n=${own[$i]}; fi
+            if [ "${here[$i]:-0}" -gt "$best_named_n" ]; then best_named=$i; best_named_n=${here[$i]}; fi
+        fi
+        if [ "${own[$i]:-0}" -gt "$best_own_n" ]; then best_own=$i; best_own_n=${own[$i]}; fi
+        if [ "$has_all" -lt 0 ] && [ "${here[$i]:-0}" -eq "$total" ]; then has_all=$i; fi
         i=$((i + 1))
     done
-    if [ "$hits" -eq 1 ]; then LOCAL_DIR="${LP_DIRS[$hit]}"; LOCAL_PATH="${LP_PATHS[$hit]}"; LOCAL_LABEL="$name"; return 0; fi
-    # 3. The folder it came from on the other computer exists here too.
-    cwd=$(chat_cwd "$dp/$(list_chats "$dp" | head -n 1)")
-    case "$cwd" in /*) if [ -d "$cwd" ]; then set_local_project "$cwd"; LOCAL_LABEL="$name"; return 0; fi ;; esac
-    return 1
+    # 1. The folder with most of the chats that are only in this Drive project; one with the project's name comes first.
+    i=$named_own
+    if [ "$i" -lt 0 ]; then i=$best_own; fi
+    # 2. The folder with the project's name that has most of its other chats.
+    if [ "$i" -lt 0 ]; then i=$best_named; fi
+    # 3. Exactly one project here has the same name.
+    if [ "$i" -lt 0 ] && [ "$names" -eq 1 ]; then i=$a_named; fi
+    if [ "$i" -lt 0 ]; then
+        # 4. The folder it came from on the other computer exists here too.
+        from=$(drive_project_origin "$dp")
+        case "$from" in /*)
+            if [ "$(lower "$(leaf "$from")")" = "$low_name" ] && [ -d "$from" ]; then set_local_project "$from"; LOCAL_LABEL="$name"; return 0; fi ;;
+        esac
+        # 5. One folder already has every chat: nothing new to place, so no need to ask.
+        i=$has_all
+    fi
+    if [ "$i" -lt 0 ]; then return 1; fi
+    LOCAL_DIR="${LP_DIRS[$i]}"; LOCAL_PATH="${LP_PATHS[$i]:-$LOCAL_DIR}"; LOCAL_LABEL="$name"
 }
 
 do_pull() {
@@ -579,7 +690,7 @@ do_pull() {
     resolve_drive_root
     local drive_chats="$DRIVE_ROOT/claude-chats" dp name n from ans found=0 not_now=""
     PULL_GOT=(); PULL_NEWER=(); PULL_SAME=0
-    load_local_projects
+    load_local_projects "$drive_chats"
     for dp in "$drive_chats"/*/; do
         dp="${dp%/}"; name=$(basename "$dp")
         if [ "$name" = "_sync-tool" ] || [ ! -d "$dp" ]; then continue; fi
@@ -588,7 +699,7 @@ do_pull() {
         found=1
         if ! find_local_for_drive_project "$dp"; then
             if [ -f "$SKIP_FILE" ] && grep -qxF "$name" "$SKIP_FILE"; then continue; fi
-            from=$(chat_cwd "$dp/$(list_chats "$dp" | head -n 1)")
+            from=$(drive_project_origin "$dp")
             echo
             echo "${C_CYAN}New on Drive: $name  ($n chat(s), from $from on the other computer)${C_OFF}"
             read -r -p "  Folder for it on this computer (Enter = not now, n = never ask again): " ans || ans=""
@@ -654,8 +765,8 @@ resolve_diverged() {  # id, drive folder, title, line: the chat was continued on
     df="$dd/$id.jsonl"; lf="$LOCAL_DIR/$id.jsonl"
     echo
     echo "${C_YELLOW}'$title' ($(basename "$dd")) was continued on both computers. Only one copy can be kept:${C_OFF}"
-    printf '    Drive:          %8s, last changed %s\n' "$(fmt_size "$(fsize "$df")")" "$(fmt_time "$(mtime "$df")")"
-    printf '    This computer:  %8s, last changed %s\n' "$(fmt_size "$(fsize "$lf")")" "$(fmt_time "$(mtime "$lf")")"
+    printf '    Drive:          %8s, %s\n' "$(fmt_size "$(fsize "$df")")" "$(fmt_last_message "$df")"
+    printf '    This computer:  %8s, %s\n' "$(fmt_size "$(fsize "$lf")")" "$(fmt_last_message "$lf")"
     mins=$(( ($(date +%s) - $(mtime "$lf")) / 60 ))
     if [ "$mins" -lt 10 ]; then
         echo "${C_YELLOW}    This chat changed $mins min ago here: if it is open in Claude Code, close it first,${C_OFF}"
@@ -675,8 +786,8 @@ resolve_diverged() {  # id, drive folder, title, line: the chat was continued on
 
 # ---------- status ----------
 
-status_row() {  # state, file, project heading: prints one chat line and counts it
-    local st="$1" file="$2" sym col word t id tag
+status_row() {  # state, file: counts one chat and adds its line to ST_LINES, after the time of its last message
+    local st="$1" file="$2" sym col word t id tag time
     case "$st" in
         same)       sym="●"; col="$C_GREEN";  word="up to date";                  ST_SAME=$((ST_SAME + 1)) ;;
         newer)      sym="▲"; col="$C_CYAN";   word="newer here: push";            ST_NEWER=$((ST_NEWER + 1)) ;;
@@ -688,16 +799,22 @@ status_row() {  # state, file, project heading: prints one chat line and counts 
     t=$(chat_title "$file" | awk '{ if (length($0) > 44) print substr($0, 1, 42) ".."; else print }')
     id=$(basename "$file" .jsonl); tag="${id:0:8}"
     if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ "$id" = "$CLAUDE_CODE_SESSION_ID" ]; then tag="$tag  < this chat"; fi
-    printf '    %s%s%s  %-44s %8s  %s  %s%-27s%s %s%s%s\n' "$col" "$sym" "$C_OFF" "$t" "$(fmt_size "$(fsize "$file")")" \
-        "$(fmt_time "$(mtime "$file")")" "$col" "$word" "$C_OFF" "$C_DIM" "$tag" "$C_OFF"
+    time=$(chat_time "$file")
+    ST_LINES="$ST_LINES$time:$(printf '    %s%s%s  %-44s %8s  %s  %s%-27s%s %s%s%s' "$col" "$sym" "$C_OFF" "$t" "$(fmt_size "$(fsize "$file")")" \
+        "$(fmt_time "$time")" "$col" "$word" "$C_OFF" "$C_DIM" "$tag" "$C_OFF")"$'\n'
+}
+
+status_flush() {  # prints one project's lines, newest message first
+    printf '%s' "$ST_LINES" | LC_ALL=C sort -t: -k1,1rn | LC_ALL=C cut -d: -f2-   # C: a cut-off name can stop macOS's sort
+    ST_LINES=""
 }
 
 do_status() {  # every shared chat and how it compares with this computer, plus this project's chats not shared yet
     resolve_drive_root
     local drive_chats="$DRIVE_ROOT/claude-chats" pd df id lf project here_dir="" here_label="" f any=0 line
-    ST_SAME=0; ST_NEWER=0; ST_OLDER=0; ST_BOTH=0; ST_DRIVE=0; ST_NEW=0
+    ST_LINES=""; ST_SAME=0; ST_NEWER=0; ST_OLDER=0; ST_BOTH=0; ST_DRIVE=0; ST_NEW=0
     echo
-    echo "  ${C_CYAN}claude-chat-sync${C_OFF}   ${C_DIM}status at $(date '+%d %b %H:%M')   Drive: $drive_chats${C_OFF}"
+    echo "  ${C_CYAN}claude-chat-sync $TOOL_VERSION${C_OFF}   ${C_DIM}status at $(date '+%d %b %H:%M')   Drive: $drive_chats${C_OFF}"
     for pd in "$drive_chats"/*/; do
         project=$(basename "$pd")
         if [ "$project" = "_sync-tool" ] || [ ! -d "$pd" ]; then continue; fi
@@ -709,6 +826,7 @@ do_status() {  # every shared chat and how it compares with this computer, plus 
             if [ -n "$lf" ]; then status_row "$(sync_state "$lf" "$pd$df")" "$lf"
             else status_row drive-only "$pd$df"; fi
         done
+        status_flush
     done
     # This project's chats that aren't on Drive yet (when run from a project folder, or with --project).
     if [ -n "$PROJECT" ]; then set_local_project "$PROJECT"; here_dir="$LOCAL_DIR"; here_label="$LOCAL_LABEL"
@@ -720,6 +838,7 @@ do_status() {  # every shared chat and how it compares with this computer, plus 
             if [ "$line" -eq 0 ]; then echo; echo "  ${C_BOLD}$here_label (not shared)${C_OFF}"; line=1; fi
             any=1; status_row not-shared "$here_dir/$f"
         done
+        status_flush
     fi
     if [ "$any" -eq 0 ]; then echo; echo "  No shared chats yet. Push some first."; return; fi
     echo
@@ -756,6 +875,7 @@ if [ -n "$CHAT" ] || [ "$ALL" -eq 1 ]; then NO_QUESTIONS=1; fi   # for scripts a
 if [ -z "$ACTION" ]; then
     read -r -p "Type push (send chats to Drive) or pull (get chats from Drive): " ACTION || die "No answer."
 fi
+case "$ACTION" in push|pull) echo "${C_DIM}claude-chat-sync $TOOL_VERSION${C_OFF}" ;; esac   # status shows it in its heading
 case "$ACTION" in
     push)   do_push ;;
     pull)   do_pull ;;

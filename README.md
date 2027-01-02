@@ -43,7 +43,7 @@ flowchart LR
 
 Every Claude Code chat is one `.jsonl` file. **Push** copies the ones you pick to `My Drive/claude-chats/<project>/`, and your Drive uploads them. **Pull** copies them into the same project on the other computer.
 
-Keep the tool itself **in your Drive** (extract the zip into `My Drive`), and both computers run the same copy with nothing more to set up. If you keep it somewhere else, each push puts a copy in `My Drive/claude-chats/_sync-tool` for your other computer.
+Keep the tool itself **in your Drive** (extract the zip into `My Drive`), and both computers run the same copy with nothing more to set up. If you keep it somewhere else, each push puts a copy in `My Drive/claude-chats/_sync-tool` for your other computer, unless the copy there is a newer version: then it tells you to update.
 
 <p align="center">
   <img src="assets/demo.svg" alt="A push on Windows: pick the project, see its chats, type 1,4; two chats are added and one already on Drive is updated" width="820">
@@ -76,7 +76,7 @@ Start a new Claude Code session, and the skill is there.
 
 ## See where every chat stands
 
-`status` lists every shared chat by its name, with its project, size, last change and state. It also lists the chats of the current project that you haven't shared yet. It changes nothing. On Windows, double-click **`Check chats.cmd`**; on Linux and macOS, run `bash claude-chats-sync.sh status`.
+`status` lists every shared chat by its name, with its project, size, last message time and state. The top line shows the tool's version. It also lists the chats of the current project that you haven't shared yet. It changes nothing. On Windows, double-click **`Check chats.cmd`**; on Linux and macOS, run `bash claude-chats-sync.sh status`.
 
 <p align="center">
   <img src="assets/status.svg" alt="The status view: chats grouped by project, each marked up to date, newer here, newer on Drive, continued on both computers, only on Drive or not shared yet, with totals at the bottom" width="820">
