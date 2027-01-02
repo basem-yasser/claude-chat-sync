@@ -28,7 +28,7 @@ DELETED_FILE="$CLAUDE_HOME/chat-sync-deleted.txt"   # chats deleted from this co
 AUTO_DIR="$CLAUDE_HOME/skills/chat-sync-auto"   # automatic sync: the plugin, with its own copy of this tool
 AUTO_STATE="$CLAUDE_HOME/chat-sync-auto"        # automatic sync: its log, and what it remembers about each chat
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-TOOL_VERSION="1.8"   # the release. Raise it with every change, here and in the .ps1: push won't put an older tool over a newer one
+TOOL_VERSION="1.9"   # the release. Raise it with every change, here and in the .ps1: push won't put an older tool over a newer one
 
 ACTION=""; PROJECT=""; DRIVE_ROOT=""; PICK=""; PICK_SET=0; CHAT=""; ALL=0; USE_LAPTOP=0; NO_QUESTIONS=0; MODE=""; FROM=""; YES=0
 
@@ -736,6 +736,22 @@ find_local_for_drive_project() {  # sets LOCAL_DIR / LOCAL_PATH / LOCAL_LABEL; f
     LOCAL_DIR="${LP_DIRS[$i]}"; LOCAL_PATH="${LP_PATHS[$i]:-$LOCAL_DIR}"; LOCAL_LABEL="$name"
 }
 
+list_new_chats() {  # drive project folder: with the question where it goes, which chats it has, newest message first
+    local f i time note lines="" n=0
+    for f in $(list_chats "$1"); do
+        note=""; i=0; n=$((n + 1))
+        while [ "$i" -lt "$LP_N" ]; do
+            if [ -f "${LP_DIRS[$i]}/$f" ]; then note="   (already on this computer)"; break; fi
+            i=$((i + 1))
+        done
+        if [ -z "$note" ] && deleted_here "${f%.jsonl}"; then note="   (you deleted it from this computer)"; fi
+        time=$(chat_time "$1/$f")
+        lines="$lines$time:$(printf '    %s  %8s  %s%s%s%s' "$(fmt_time "$time")" "$(fmt_size "$(fsize "$1/$f")")" "$(chat_title "$1/$f")" "$C_DIM" "$note" "$C_OFF")"$'\n'
+    done
+    printf '%s' "$lines" | LC_ALL=C sort -t: -k1,1rn | head -n 15 | LC_ALL=C cut -d: -f2-
+    if [ "$n" -gt 15 ]; then echo "${C_DIM}    ... and $((n - 15)) older${C_OFF}"; fi
+}
+
 do_pull() {
     # With a project (given, or run from inside one): that project only. Otherwise: everything on Drive.
     if [ -n "$PROJECT" ] || inside_project; then do_pull_project; return; fi
@@ -755,6 +771,7 @@ do_pull() {
             from=$(drive_project_origin "$dp")
             echo
             echo "${C_CYAN}New on Drive: $name  ($n chat(s), from $from on the other computer)${C_OFF}"
+            list_new_chats "$dp"
             read -r -p "  Folder for it on this computer (Enter = not now, n = never ask again): " ans || ans=""
             ans="${ans%\"}"; ans="${ans#\"}"
             case "$ans" in

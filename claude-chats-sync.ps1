@@ -43,7 +43,7 @@ $DeletedFile    = Join-Path $ClaudeHome 'chat-sync-deleted.txt'   # chats delete
 $AutoDir        = Join-Path $ClaudeHome 'skills\chat-sync-auto'   # automatic sync: the plugin, with its own copy of this tool
 $AutoState      = Join-Path $ClaudeHome 'chat-sync-auto'          # automatic sync: its log, and what it remembers about each chat
 $NoQuestions    = [bool]($Chat -or $All)                        # for scripts and Claude Code: never wait for an answer
-$ToolVersion    = '1.8'   # the release. Raise it with every change, here and in the .sh: push won't put an older tool over a newer one
+$ToolVersion    = '1.9'   # the release. Raise it with every change, here and in the .sh: push won't put an older tool over a newer one
 
 # ---------- helpers ----------
 
@@ -766,6 +766,19 @@ function Find-LocalForDriveProject([System.IO.DirectoryInfo]$DriveProject, [obje
     return ($rows | Where-Object { $_.Here -eq $chats.Count } | Select-Object -First 1)
 }
 
+function Write-NewChats([object[]]$Chats, [object[]]$LocalProjects) {
+    # With the question where a new project goes: which chats it has, newest message first.
+    $rows = @($Chats | ForEach-Object { [pscustomobject]@{ File = $_; Time = (Get-ChatTime $_) } } | Sort-Object Time -Descending)
+    foreach ($r in ($rows | Select-Object -First 15)) {
+        $note = ''
+        if ($LocalProjects | Where-Object { Test-Path -LiteralPath (Join-Path $_.Dir $r.File.Name) }) { $note = '   (already on this computer)' }
+        elseif ((Get-DeletedHere) -contains $r.File.BaseName) { $note = '   (you deleted it from this computer)' }
+        Write-Host ('    {0:dd MMM HH:mm}  {1,8}  {2}' -f $r.Time, (Format-Size $r.File.Length), (Get-ChatInfo $r.File.FullName).Title) -NoNewline
+        Write-Host $note -ForegroundColor DarkGray
+    }
+    if ($rows.Count -gt 15) { Write-Host "    ... and $($rows.Count - 15) older" -ForegroundColor DarkGray }
+}
+
 function Invoke-Pull {
     # With a project (given, or run from inside one): that project only. Otherwise: everything on Drive.
     if ($Project -or (Test-InsideProject)) { Invoke-PullProject; return }
@@ -795,6 +808,7 @@ function Invoke-Pull {
             $from = Get-DriveProjectOrigin $dp
             Write-Host ''
             Write-Host ("New on Drive: {0}  ({1} chat(s), from {2} on the other computer)" -f $dp.Name, $chats.Count, $from) -ForegroundColor Cyan
+            Write-NewChats $chats $localProjects
             $ans = (Read-Answer '  Folder for it on this computer (Enter = not now, n = never ask again)').Trim('"')
             if (-not $ans) { $notNow += $dp.Name; continue }
             if ($ans -match '^(n|no|never)$') {

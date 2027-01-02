@@ -41,7 +41,8 @@ When you finish working on a computer:
 When you start working on the other computer:
   1. Double-click  "Pull chats from Drive.cmd"
      It brings every shared project, with no questions for projects this computer already has.
-  2. A project that is new on this computer? Pull asks where to put it:
+  2. A project that is new on this computer? Pull shows its chats (names and dates)
+     and asks where to put them:
        type the folder (like  D:\projects\boms ) and press Enter,
        or just press Enter to skip it this time,
        or type  n  if you never want it on this computer.
