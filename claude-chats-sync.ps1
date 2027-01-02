@@ -11,20 +11,27 @@
   so the other laptop can run "pull" straight from Google Drive.
 
   status : show every shared chat and whether it is up to date. Changes nothing.
+  auto   : turn automatic sync on or off: Claude Code sends each shared chat to Drive after every reply.
+  delete : pick chats to delete from Drive, this laptop or both, biggest first.
 
-  Usage:  claude-chats-sync.ps1 push|pull|status [-Project <project folder>] [-DriveRoot <My Drive folder>]
+  Usage:  claude-chats-sync.ps1 push|pull|status|delete [-Project <project folder>] [-DriveRoot <My Drive folder>]
           claude-chats-sync.ps1 push -Chat current|<chat id>     (one chat, no questions)
           claude-chats-sync.ps1 push -All                        (every shared chat, no questions)
+          claude-chats-sync.ps1 auto on|off|status
+          claude-chats-sync.ps1 delete -Chat <chat id> -From drive|here|both [-Yes]
 #>
 param(
     [Parameter(Position = 0)][string]$Action,
+    [Parameter(Position = 1)][string]$Mode,   # auto: on, off or status
     [string]$Project,      # the code folder, e.g. C:\code\my-app
     [string]$DriveRoot,    # the Google Drive "My Drive" folder (any synced folder works: OneDrive, Dropbox...)
     [string]$Pick,         # push only: chat numbers to add, e.g. "1,3" or "2-4"; "none" to add nothing
     [switch]$UseDrive,     # pull only: when a chat was continued on both computers, take the Drive copy without asking
-    [string]$Chat,         # push only: one chat: "current" (the Claude Code session this runs in) or an id, or its start
+    [string]$Chat,         # push: one chat: "current" (the Claude Code session this runs in) or an id, or its start. delete: ids
     [switch]$All,          # push only: update every shared chat and stop
-    [switch]$UseLaptop     # push only: when a chat was continued on both computers, replace the Drive copy without asking
+    [switch]$UseLaptop,    # push only: when a chat was continued on both computers, replace the Drive copy without asking
+    [string]$From,         # delete only: drive, here or both
+    [switch]$Yes           # delete only: don't ask. Chats whose messages would be lost are still not deleted
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,10 +39,17 @@ $ClaudeHome     = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { 
 $ClaudeProjects = Join-Path $ClaudeHome 'projects'
 $ConfigFile     = Join-Path $ClaudeHome 'chat-sync-drive.txt'
 $SkipFile       = Join-Path $ClaudeHome 'chat-sync-skip.txt'   # Drive projects pull should never ask about
+$DeletedFile    = Join-Path $ClaudeHome 'chat-sync-deleted.txt'   # chats deleted from this laptop but kept on Drive: pull leaves them there
+$AutoDir        = Join-Path $ClaudeHome 'skills\chat-sync-auto'   # automatic sync: the plugin, with its own copy of this tool
+$AutoState      = Join-Path $ClaudeHome 'chat-sync-auto'          # automatic sync: its log, and what it remembers about each chat
 $NoQuestions    = [bool]($Chat -or $All)                        # for scripts and Claude Code: never wait for an answer
-$ToolVersion    = '1.7'   # the release. Raise it with every change, here and in the .sh: push won't put an older tool over a newer one
+$ToolVersion    = '1.8'   # the release. Raise it with every change, here and in the .sh: push won't put an older tool over a newer one
 
 # ---------- helpers ----------
+
+function Read-Answer([string]$Question) {
+    return "$(Read-Host $Question)".Trim()   # text, also when there is no one to answer
+}
 
 function ConvertTo-ClaudeFolderName([string]$Path) {
     # Claude Code names a project's chat folder after its path: every non letter/digit becomes '-'
@@ -141,9 +155,9 @@ function Resolve-LocalProject {
         Write-Host ('  {0,2}) {1}   ({2} chats{3})' -f $n, $p, $count, $note)
     }
     Write-Host '   0) Type a project folder path (e.g. a project that has no chats on this laptop yet)'
-    $ans = ([string](Read-Host 'Number')).Trim()
+    $ans = Read-Answer 'Number'
     if ($ans -eq '0') {
-        $p = ([string](Read-Host 'Project folder path')).Trim().Trim('"')
+        $p = (Read-Answer 'Project folder path').Trim('"')
         return New-LocalProject $p
     }
     $row = $rows | Where-Object { [string]$_.N -eq $ans } | Select-Object -First 1
@@ -152,11 +166,9 @@ function Resolve-LocalProject {
     return [pscustomobject]@{ Dir = $row.Dir; Label = (Get-PathLeaf $row.Path); Path = $row.Path }
 }
 
-function Resolve-DriveRoot {
-    if ($DriveRoot) {
-        if (-not (Test-Path -LiteralPath $DriveRoot)) { throw "Folder not found: $DriveRoot" }
-        return $DriveRoot
-    }
+function Find-DriveRoot {
+    # The Drive folder: given, remembered, or in one of the usual places. $null if none of those is there. Never asks.
+    if ($DriveRoot) { if (Test-Path -LiteralPath $DriveRoot) { return $DriveRoot } else { return $null } }
     if (Test-Path -LiteralPath $ConfigFile) {
         $saved = (Get-Content -LiteralPath $ConfigFile -Raw).Trim()
         if ($saved -and (Test-Path -LiteralPath $saved)) { return $saved }
@@ -166,32 +178,24 @@ function Resolve-DriveRoot {
     $cands += (Join-Path $env:USERPROFILE 'My Drive')
     $cands += (Join-Path $env:USERPROFILE 'Google Drive\My Drive')
     $cands += (Join-Path $env:USERPROFILE 'Google Drive')
-    $found = $cands | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    return ($cands | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
+}
+
+function Resolve-DriveRoot {
+    # The same, but asks when it isn't found, and remembers the answer.
+    $found = Find-DriveRoot
+    if ($DriveRoot) { if ($found) { return $found } else { throw "Folder not found: $DriveRoot" } }
+    if ($found -and (Test-Path -LiteralPath $ConfigFile) -and (Get-Content -LiteralPath $ConfigFile -Raw).Trim() -eq $found) { return $found }
     if (-not $found) {
         Write-Host ''
         Write-Host 'Google Drive folder not found. Install "Google Drive for desktop" and sign in,' -ForegroundColor Yellow
         Write-Host 'or paste the path of your Drive folder (the one called "My Drive").' -ForegroundColor Yellow
-        $found = ([string](Read-Host 'My Drive folder')).Trim().Trim('"')
+        $found = (Read-Answer 'My Drive folder').Trim('"')
         if (-not $found -or -not (Test-Path -LiteralPath $found)) { throw "Folder not found: $found" }
     }
     Set-Content -LiteralPath $ConfigFile -Value $found
     Write-Host "Using Google Drive folder: $found" -ForegroundColor DarkGray
     return $found
-}
-
-function Read-FileStart([string]$Path, [long]$Count) {
-    # The first $Count bytes. Shared read, so a chat that is open in Claude Code can still be read.
-    $buf = New-Object byte[] ([int]$Count)
-    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-    try {
-        $read = 0
-        while ($read -lt $Count) {
-            $r = $fs.Read($buf, $read, [int]$Count - $read)
-            if ($r -le 0) { break }
-            $read += $r
-        }
-    } finally { $fs.Dispose() }
-    return , $buf
 }
 
 function Read-FileEnd([string]$Path, [int]$Count) {
@@ -211,16 +215,19 @@ function Read-FileEnd([string]$Path, [int]$Count) {
     } finally { $fs.Dispose() }
 }
 
+function Test-IsMessage([string]$Line) {
+    # A message from you or Claude; not the ones Claude Code adds by itself when it reopens an interrupted chat.
+    return $Line -cmatch '"type":"(user|assistant)"' -and -not $Line.Contains('"isMeta":true') -and -not $Line.Contains('"model":"<synthetic>"')
+}
+
 function Get-LastMessageTime([string]$Path) {
     # When the last message in a chat was sent, or $null if that can't be read. The file's own time
-    # doesn't tell: just opening a chat in Claude Code changes it. Nor do the lines Claude Code adds by itself
-    # when it reopens an interrupted chat (isMeta, <synthetic>).
+    # doesn't tell: just opening a chat in Claude Code changes it.
     $size = (Get-Item -LiteralPath $Path).Length
     foreach ($count in 256KB, 4MB, 64MB) {   # from the end of the file; further back only when needed
         $lines = (Read-FileEnd $Path $count).Split([char]10)
         for ($i = $lines.Count - 1; $i -ge 0; $i--) {
-            if ($lines[$i] -cnotmatch '"type":"(user|assistant)"' -or
-                $lines[$i].Contains('"isMeta":true') -or $lines[$i].Contains('"model":"<synthetic>"')) { continue }
+            if (-not (Test-IsMessage $lines[$i])) { continue }
             $times = [regex]::Matches($lines[$i], '"timestamp":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[.\d]*Z"')
             if ($times.Count -eq 0) { continue }
             # What a tool was given comes before the message's own time, and what it returned comes after.
@@ -245,21 +252,102 @@ function Format-LastMessage([System.IO.FileInfo]$File) {
     return 'last changed {0:dd MMM HH:mm}' -f $File.LastWriteTime
 }
 
-function Get-SyncState([string]$From, [string]$To) {
+# What Claude Code writes in a chat for itself (user and assistant too, when Test-IsMessage says it isn't a real message).
+# Any other kind of line counts as part of the conversation.
+$OwnLines = '"type":"(session-owner|api-request|api-request-route|api-request-shape|api-request-blob|call-started|tools-used|derived-from|data-flow-records|atis-latch|cost-state|last-prompt|ai-title|custom-title|agent-name|mode|permission-mode|queue-operation|attachment|system|file-history-snapshot|file-history-delta|frame-link|pr-link|bridge-session|artifact-comment-monitor|artifact-autoreact-ledger|user|assistant)"'
+
+function Open-Shared([string]$Path) {
+    # Shared read, so a chat that is open in Claude Code can still be read.
+    return [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+}
+
+function Read-Block([IO.FileStream]$Stream, [byte[]]$Buffer, [int]$Count) {
+    # Fills the buffer up to $Count bytes; returns how many there were.
+    $read = 0
+    while ($read -lt $Count) {
+        $r = $Stream.Read($Buffer, $read, $Count - $read)
+        if ($r -le 0) { break }
+        $read += $r
+    }
+    return $read
+}
+
+function Get-CommonLength([string]$A, [string]$B) {
+    # How many bytes two files have in common from the start. In blocks, so a big chat doesn't fill the memory,
+    # and as text with one character per byte, which .NET compares far faster than byte arrays.
+    $latin = [Text.Encoding]::GetEncoding(28591)
+    $fa = Open-Shared $A
+    try {
+        $fb = Open-Shared $B
+        try {
+            $ba = New-Object byte[] 1MB; $bb = New-Object byte[] 1MB
+            [long]$pos = 0
+            while ($true) {
+                $n = [Math]::Min((Read-Block $fa $ba 1MB), (Read-Block $fb $bb 1MB))
+                if ($n -eq 0) { return $pos }
+                $ta = $latin.GetString($ba, 0, $n); $tb = $latin.GetString($bb, 0, $n)
+                if (-not [string]::Equals($ta, $tb)) {
+                    $lo = 0; $hi = $n
+                    while ($lo -lt $hi) {
+                        $mid = ($lo + $hi) -shr 1
+                        if ([string]::CompareOrdinal($ta, $lo, $tb, $lo, $mid - $lo + 1) -eq 0) { $lo = $mid + 1 } else { $hi = $mid }
+                    }
+                    return $pos + $lo
+                }
+                $pos += $n
+                if ($n -lt 1MB) { return $pos }
+            }
+        } finally { $fb.Dispose() }
+    } finally { $fa.Dispose() }
+}
+
+function Test-HasMessages([string]$Path, [long]$From) {
+    # Whether the chat has part of the conversation after byte $From (from the start of the line that byte is in).
+    $fs = Open-Shared $Path
+    try {
+        $buf = New-Object byte[] 64KB
+        $start = $From
+        while ($start -gt 0) {
+            $n = [int][Math]::Min(64KB, $start)
+            [void]$fs.Seek($start - $n, [IO.SeekOrigin]::Begin)
+            $n = Read-Block $fs $buf $n
+            $nl = [Array]::LastIndexOf($buf, [byte]10, $n - 1, $n)
+            if ($nl -ge 0) { $start = $start - $n + $nl + 1; break }
+            $start -= $n
+        }
+        [void]$fs.Seek($start, [IO.SeekOrigin]::Begin)
+        $reader = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+        while ($null -ne ($line = $reader.ReadLine())) {
+            if (-not $line.Trim()) { continue }
+            if ((Test-IsMessage $line) -or $line -cnotmatch $OwnLines) { return $true }
+        }
+        return $false
+    } finally { $fs.Dispose() }
+}
+
+function Compare-Chat([string]$From, [string]$To) {
     # Compares what is inside the two copies, not file times (an open chat keeps getting a new time).
-    # A chat file only grows, so when one copy is the start of the other, the longer one is ahead.
-    #   missing  = not at destination        same  = identical
+    # A chat file only grows, so the copy with more conversation after the part they share is ahead.
+    #   missing  = not at destination        same  = the same conversation
     #   newer    = From is ahead             older = To is ahead
     #   diverged = continued on both computers since they last matched
-    if (-not (Test-Path -LiteralPath $To)) { return 'missing' }
+    # Claude Code also adds lines of its own, like costs, just by opening or closing a chat: those alone don't count.
+    # Starts = To is exactly the start of From, and was Size bytes long.
+    if (-not (Test-Path -LiteralPath $To)) { return [pscustomobject]@{ State = 'missing'; Starts = $false; Size = 0 } }
     $a = (Get-Item -LiteralPath $From).Length; $b = (Get-Item -LiteralPath $To).Length
-    $n = [Math]::Min($a, $b)
-    $sa = Read-FileStart $From $n; $sb = Read-FileStart $To $n
-    if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$sa, [byte[]]$sb)) { return 'diverged' }
-    if ($a -eq $b) { return 'same' }
-    if ($a -gt $b) { return 'newer' }
-    return 'older'
+    $common = Get-CommonLength $From $To
+    $moreA = $common -lt $a -and (Test-HasMessages $From $common)
+    $moreB = $common -lt $b -and (Test-HasMessages $To $common)
+    if ($moreA -and $moreB) { $state = 'diverged' }
+    elseif ($moreA) { $state = 'newer' }
+    elseif ($moreB) { $state = 'older' }
+    elseif ($a -eq $common -and $b -eq $common) { $state = 'same' }
+    elseif ((Get-ChatInfo $From).Title -ceq (Get-ChatInfo $To).Title) { $state = 'same' }
+    elseif ($a -ge $b) { $state = 'newer' } else { $state = 'older' }   # only the chat's name changed
+    return [pscustomobject]@{ State = $state; Starts = ($common -ge $b); Size = $b }
 }
+
+function Get-SyncState([string]$From, [string]$To) { return (Compare-Chat $From $To).State }
 
 function Save-ChatBackup([string]$Id, [string]$Dir, [string]$Label) {
     # Keeps a copy outside the projects folder, so it doesn't show up as a second chat.
@@ -339,7 +427,7 @@ function Send-DivergedChat([string]$Id, [string]$LocalDir, [string]$DriveDir, [s
         Write-Host '  push again with -UseLaptop.' -ForegroundColor Yellow
         $ans = ''
     }
-    else { $ans = ([string](Read-Host "  Replace the Drive copy with this laptop's? Drive's copy is backed up first. (y/N)")).Trim() }
+    else { $ans = Read-Answer "  Replace the Drive copy with this laptop's? Drive's copy is backed up first. (y/N)" }
     if ($ans -notmatch '^(y|yes)$') { return $null }
     $bk = Save-ChatBackup $Id $DriveDir "$name-drive-copy"
     Copy-Chat $Id $LocalDir $DriveDir
@@ -444,7 +532,7 @@ function Invoke-Push {
         Copy-ToolToDrive $driveChats
         Write-Host ''
         if ($anyShared) {
-            $ans = ([string](Read-Host 'Share a new chat too? Type y, or press Enter to finish')).Trim()
+            $ans = Read-Answer 'Share a new chat too? Type y, or press Enter to finish'
             if ($ans -notmatch '^(y|yes)$') { Write-PushDone; return }
         } else {
             Write-Host 'No shared chats yet. Pick a project to share chats from.' -ForegroundColor Cyan
@@ -585,7 +673,10 @@ function Sync-ProjectFromDrive([string]$DriveDir, $Local, [hashtable]$Result) {
         $title = (Get-ChatInfo $c.FullName).Title
         $what = '{0,-16} {1}' -f $name, $title
         switch ($state) {
-            'missing' { Copy-Chat $id $DriveDir $Local.Dir; $Result.Got += "  New:      $what" }
+            'missing' {
+                if ((Get-DeletedHere) -contains $id) { $Result.Left += $title }
+                else { Copy-Chat $id $DriveDir $Local.Dir; $Result.Got += "  New:      $what" }
+            }
             'newer'   { Copy-Chat $id $DriveDir $Local.Dir; $Result.Got += "  Updated:  $what" }
             'older'   { $Result.NewerHere += "  Kept this laptop's newer copy: $what (push it to update Drive)" }
             'same'    { $Result.Same++ }
@@ -601,7 +692,7 @@ function Sync-ProjectFromDrive([string]$DriveDir, $Local, [hashtable]$Result) {
                     Write-Host '    or it keeps writing to the old copy.' -ForegroundColor Yellow
                 }
                 if ($UseDrive) { $ans = 'y' }
-                else { $ans = ([string](Read-Host "  Replace this laptop's copy with the Drive copy? Yours is backed up first. (y/N)")).Trim() }
+                else { $ans = Read-Answer "  Replace this laptop's copy with the Drive copy? Yours is backed up first. (y/N)" }
                 if ($ans -match '^(y|yes)$') {
                     $bk = Save-ChatBackup $id $Local.Dir $Local.Label
                     Copy-Chat $id $DriveDir $Local.Dir
@@ -620,6 +711,7 @@ function Write-PullResult([hashtable]$Result) {
     $Result.NewerHere | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
     if (-not $Result.Got) { Write-Host '  Nothing new on Drive.' }
     if ($Result.Same) { Write-Host "  $($Result.Same) chat(s) already up to date." -ForegroundColor DarkGray }
+    if ($Result.Left) { Write-Host "  Left on Drive, because you deleted them from this laptop: $($Result.Left -join ', '). (To pull one again, remove its id from $DeletedFile)" -ForegroundColor DarkGray }
 }
 
 function Get-DriveProjectOrigin([System.IO.DirectoryInfo]$DriveProject) {
@@ -692,7 +784,7 @@ function Invoke-Pull {
         Where-Object { $inDrive -notcontains $_.Name } | ForEach-Object {
             $pp = Get-ProjectPathFromChats $_.FullName
             [pscustomobject]@{ Dir = $_.FullName; Path = $pp.Path; Foreign = $pp.Foreign } })
-    $result = @{ Got = @(); NewerHere = @(); Same = 0 }
+    $result = @{ Got = @(); NewerHere = @(); Same = 0; Left = @() }
     $notNow = @()
 
     foreach ($dp in $driveProjects) {
@@ -703,7 +795,7 @@ function Invoke-Pull {
             $from = Get-DriveProjectOrigin $dp
             Write-Host ''
             Write-Host ("New on Drive: {0}  ({1} chat(s), from {2} on the other computer)" -f $dp.Name, $chats.Count, $from) -ForegroundColor Cyan
-            $ans = ([string](Read-Host '  Folder for it on this computer (Enter = not now, n = never ask again)')).Trim().Trim('"')
+            $ans = (Read-Answer '  Folder for it on this computer (Enter = not now, n = never ask again)').Trim('"')
             if (-not $ans) { $notNow += $dp.Name; continue }
             if ($ans -match '^(n|no|never)$') {
                 Add-Content -LiteralPath $SkipFile -Value $dp.Name
@@ -741,7 +833,7 @@ function Invoke-PullProject {
         $driveDir = $choices[$ans - 1].FullName
     }
 
-    $result = @{ Got = @(); NewerHere = @(); Same = 0 }
+    $result = @{ Got = @(); NewerHere = @(); Same = 0; Left = @() }
     Sync-ProjectFromDrive $driveDir $local $result
     Write-PullResult $result
     Write-Host ''
@@ -788,6 +880,10 @@ function Invoke-Status {
     Write-Host ''
     Write-Host "  claude-chat-sync $ToolVersion" -ForegroundColor Cyan -NoNewline
     Write-Host ('   status at {0:dd MMM HH:mm}   Drive: {1}' -f (Get-Date), $driveChats) -ForegroundColor DarkGray
+    if (Get-AutoVersion) {
+        $sent = Get-LastAutoSync; if ($sent) { $sent = ", last sent $($sent.Substring(0, 16))" }
+        Write-Host "  Automatic sync is on$sent" -ForegroundColor DarkGray
+    }
     if (-not $rows) { Write-Host ''; Write-Host '  No shared chats yet. Push some first.'; return }
     $last = $null
     foreach ($r in $rows) {
@@ -812,13 +908,501 @@ function Invoke-Status {
     Write-Host ''
 }
 
+# ---------- automatic sync ----------
+# "auto on" makes a small Claude Code plugin in ~/.claude/skills/chat-sync-auto. Its hooks run this script ("hook") when
+# a chat is opened, after each reply, and when it is closed. It sends chats you already share, and never does more than that:
+# no new chats, no pull, and no replacing a Drive copy that has messages this computer doesn't.
+# settings.json isn't touched: "auto off" deletes the folder.
+
+function Get-AutoFile([string]$Kind, [string]$Id) { return Join-Path $AutoState "$Kind\$Id.txt" }
+
+function Read-AutoFile([string]$Kind, [string]$Id) {
+    $f = Get-AutoFile $Kind $Id
+    if (Test-Path -LiteralPath $f) { return [IO.File]::ReadAllText($f).Trim() }
+    return ''
+}
+
+function Write-AutoFile([string]$Kind, [string]$Id, [string]$Text) {
+    $f = Get-AutoFile $Kind $Id
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+    [IO.File]::WriteAllText($f, $Text)
+}
+
+function Remove-AutoFile([string]$Kind, [string]$Id) {
+    $f = Get-AutoFile $Kind $Id
+    if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+}
+
+function Write-AutoLog([string]$Text) {
+    try {
+        New-Item -ItemType Directory -Force -Path $AutoState | Out-Null
+        $log = Join-Path $AutoState 'log.txt'
+        if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 200KB) {
+            [IO.File]::WriteAllLines($log, [string[]]@([IO.File]::ReadAllLines($log) | Select-Object -Last 500))
+        }
+        $time = (Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+        [IO.File]::AppendAllText($log, "$time  $Text`r`n")
+    } catch { }   # a log that can't be written must not get in the way
+}
+
+function Get-AutoVersion {
+    # The version of the tool automatic sync runs, or $null when it is off.
+    if (-not (Test-Path -LiteralPath (Join-Path $AutoDir '.claude-plugin\plugin.json'))) { return $null }
+    return Get-ToolVersion $AutoDir
+}
+
+function Get-DriveCopies([string]$Id) {
+    # A chat's files on Drive. It can be stored under more than one project.
+    $root = Find-DriveRoot
+    if (-not $root) { return }
+    foreach ($d in (Get-ChildItem -LiteralPath (Join-Path $root 'claude-chats') -Directory -ErrorAction SilentlyContinue)) {
+        $f = Join-Path $d.FullName "$Id.jsonl"
+        if ($d.Name -ne '_sync-tool' -and (Test-Path -LiteralPath $f)) { Get-Item -LiteralPath $f }
+    }
+}
+
+function Get-DriveSign([string]$Id) {
+    # Changes when a Drive copy of this chat does.
+    return (@(Get-DriveCopies $Id) | ForEach-Object { '{0}:{1}' -f $_.Length, $_.LastWriteTimeUtc.Ticks }) -join ' '
+}
+
+function Send-ChatRest([string]$Id, [string]$LocalDir, [string]$DriveDir, $Compared) {
+    # Brings a Drive copy up to date, after Compare-Chat. When it is the start of the chat here, only the rest is written:
+    # quick, and if Claude Code is closed halfway the copy on Drive is still a good one.
+    if (-not $Compared.Starts) { Copy-Chat $Id $LocalDir $DriveDir; return }
+    $in = Open-Shared (Join-Path $LocalDir "$Id.jsonl")
+    try {
+        $out = [IO.File]::Open((Join-Path $DriveDir "$Id.jsonl"), [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+        try {
+            if ($out.Length -ne $Compared.Size) { throw "Drive's copy of $Id changed just now. The next reply sends it." }
+            [void]$in.Seek($out.Length, [IO.SeekOrigin]::Begin); [void]$out.Seek(0, [IO.SeekOrigin]::End)
+            $in.CopyTo($out)
+        } finally { $out.Dispose() }
+    } finally { $in.Dispose() }
+    # The chat's folder (sub-agent chats, large tool outputs): only what is new or changed.
+    $sub = Join-Path $LocalDir $Id
+    if (-not (Test-Path -LiteralPath $sub -PathType Container)) { return }
+    foreach ($f in (Get-ChildItem -LiteralPath $sub -Recurse -File)) {
+        $to = Join-Path $DriveDir ($Id + $f.FullName.Substring($sub.Length))
+        $old = Get-Item -LiteralPath $to -ErrorAction SilentlyContinue
+        if ($old -and $old.Length -eq $f.Length -and $old.LastWriteTimeUtc -ge $f.LastWriteTimeUtc.AddSeconds(-2)) { continue }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+        Copy-Item -LiteralPath $f.FullName -Destination $to -Force
+    }
+}
+
+function Sync-AutoChat([string]$Id, [System.IO.FileInfo]$Local, [bool]$Send) {
+    # Sends a shared chat to Drive ($Send), and notices when Drive has messages it doesn't have: that leaves a warning
+    # for the next message, once for each new copy on Drive. Returns the warning.
+    $copies = @(Get-DriveCopies $Id)
+    if ($copies.Count -eq 0) { return }   # not shared: nothing to do
+    if (-not $Send -and (Read-AutoFile 'known' $Id) -eq (Get-DriveSign $Id)) { return }   # nothing new on Drive
+    $ahead = $null
+    foreach ($c in $copies) {
+        $r = Compare-Chat $Local.FullName $c.FullName
+        if ($r.State -eq 'older' -or $r.State -eq 'diverged') { $ahead = $c; $both = $r.State -eq 'diverged' }
+        elseif ($r.State -eq 'newer' -and $Send) {
+            Send-ChatRest $Id $Local.DirectoryName $c.DirectoryName $r
+            Write-AutoLog "Sent to Drive: $($c.Directory.Name)  $((Get-ChatInfo $Local.FullName).Title)"
+        }
+    }
+    $sign = Get-DriveSign $Id
+    if (-not $ahead) { Write-AutoFile 'known' $Id $sign; Remove-AutoFile 'warn' $Id; return }
+    if ((Read-AutoFile 'known' $Id) -eq $sign) { return }   # you were told about this copy before
+    $text = 'this chat has newer messages on Google Drive, from another computer'
+    if ($both) { $text = 'this chat was also continued on another computer, and Google Drive has those messages' }
+    $text += ' ({0} there, {1} here).' -f (Format-LastMessage $ahead), (Format-LastMessage $Local)
+    Write-AutoFile 'warn' $Id $text
+    Write-AutoLog "Not sent, Drive has messages this computer doesn't: $($ahead.Directory.Name)  $((Get-ChatInfo $Local.FullName).Title)"
+    return $text
+}
+
+function Wait-ForPause([string]$Id, [string]$Path) {
+    # Drive uploads the whole file every time, so a big chat waits until you pause: 1 minute for every 10 MB, 15 at most.
+    # $false = not now: another run is already waiting for this chat.
+    $step = 60; if ($env:CHAT_SYNC_PAUSE) { $step = [double]$env:CHAT_SYNC_PAUSE }   # seconds; for testing
+    $need = $step * [Math]::Min(15, [Math]::Floor((Get-Item -LiteralPath $Path).Length / 10MB))
+    if ($need -le 0) { return $true }
+    if (Test-Waiting $Id) { return $false }
+    Write-AutoFile 'wait' $Id $PID
+    while (Test-Path -LiteralPath $Path) {
+        $left = $need - ([DateTime]::UtcNow - (Get-Item -LiteralPath $Path).LastWriteTimeUtc).TotalSeconds
+        if ($left -le 0) { return $true }
+        Start-Sleep -Seconds ([int][Math]::Ceiling($left))
+    }
+    return $false
+}
+
+function Test-Waiting([string]$Id) {
+    # Whether another run is still waiting to send this chat. (Closing Claude Code stops them.)
+    $owner = Read-AutoFile 'wait' $Id
+    if ($owner -notmatch '^\d+$') { return $false }
+    return [bool](Get-Process -Id ([int]$owner) -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in 'powershell', 'pwsh' })
+}
+
+function Invoke-WithAutoLock([scriptblock]$Do) {
+    # One run at a time, so two never write the same Drive file. The lock goes away with the process that has it.
+    New-Item -ItemType Directory -Force -Path $AutoState | Out-Null
+    $lock = $null
+    for ($i = 0; $i -lt 240 -and -not $lock; $i++) {
+        try { $lock = [IO.File]::Open((Join-Path $AutoState 'lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch [IO.IOException] { Start-Sleep -Milliseconds 250 }
+    }
+    if (-not $lock) { return }
+    try { & $Do } finally { $lock.Dispose() }
+}
+
+function ConvertTo-JsonText([string]$Text) {
+    # For inside a JSON string, in plain ASCII (the console's encoding can't be trusted with anything else).
+    return [regex]::Replace($Text, '[^\x20-\x7E]|["\\]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+
+function Invoke-Hook {
+    # Called by Claude Code, which passes what happened as JSON. Whatever goes wrong here must not get in the way of the chat.
+    try {
+        if (-not (Find-DriveRoot)) { return }   # Google Drive isn't running (yet): what waits to be sent keeps waiting
+        if ($Mode -eq 'closed') { Invoke-AutoCatchUp ''; return }   # started by SessionEnd below
+        # Claude Code writes UTF-8, whatever the console is set to.
+        $json = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd()
+        $id = [regex]::Match($json, '"session_id"\s*:\s*"([A-Za-z0-9-]+)"').Groups[1].Value
+        $what = [regex]::Match($json, '"hook_event_name"\s*:\s*"(\w+)"').Groups[1].Value
+        if ($Mode -eq 'catch-up') { Invoke-AutoCatchUp $id; return }
+        if (-not $id) { return }
+        if ($what -eq 'UserPromptSubmit') {
+            $text = Read-AutoFile 'warn' $id
+            if (-not $text) { return }
+            Remove-AutoFile 'warn' $id
+            Write-AutoFile 'known' $id (Get-DriveSign $id)
+            $text = "Your message was not sent yet: $text To get them, close this chat, run Pull, and open it again. To go on without them, send your message again."
+            [Console]::Out.Write('{"decision":"block","reason":"claude-chat-sync: ' + (ConvertTo-JsonText $text) + '"}')
+            return
+        }
+        $path = ConvertFrom-JsonText ([regex]::Match($json, '"transcript_path"\s*:\s*"((?:[^"\\]|\\.)+)"').Groups[1].Value)
+        if (-not $path -or -not (Test-Path -LiteralPath $path)) { return }
+        if (@(Get-DriveCopies $id).Count -eq 0) { return }   # not shared: nothing to do
+        $local = Get-Item -LiteralPath $path
+        switch ($what) {
+            'SessionStart' {
+                $text = Sync-AutoChat $id $local $false
+                if ($text) { [Console]::Out.Write('{"systemMessage":"claude-chat-sync: ' + (ConvertTo-JsonText "$text To get them, close this chat, run Pull, and open it again.") + '"}') }
+            }
+            'Stop' {
+                Start-Sleep -Milliseconds 700   # let Claude Code finish writing the reply
+                if (-not (Wait-ForPause $id $path) -or -not (Get-AutoVersion)) { return }   # (turned off while it waited)
+                Invoke-WithAutoLock { [void](Sync-AutoChat $id (Get-Item -LiteralPath $path) $true) }
+                Remove-AutoFile 'wait' $id
+            }
+            'SessionEnd' {
+                # Claude Code only waits a second or so for this. So a separate process sends the chat, and it goes on after
+                # Claude Code is closed. If even that is stopped, the next start of Claude Code sends it.
+                Remove-AutoFile 'warn' $id
+                Write-AutoFile 'wait' $id 'closed'
+                Start-Process -WindowStyle Hidden -FilePath (Get-Process -Id $PID).Path -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" hook closed"
+            }
+        }
+    } catch { Write-AutoLog "Problem: $($_.Exception.Message)" }
+}
+
+function Invoke-AutoCatchUp([string]$Current) {
+    # Sends the chats that were closed, or still waiting for a pause when Claude Code was stopped. Clears old warnings.
+    foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $AutoState 'warn') -Filter *.txt -File -ErrorAction SilentlyContinue)) {
+        if ($f.BaseName -ne $Current -and $f.LastWriteTime -lt (Get-Date).AddDays(-1)) { Remove-AutoFile 'warn' $f.BaseName }
+    }
+    foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $AutoState 'wait') -Filter *.txt -File -ErrorAction SilentlyContinue)) {
+        $id = $f.BaseName
+        if (Test-Waiting $id) { continue }
+        $local = Get-ChildItem -LiteralPath $ClaudeProjects -Directory | ForEach-Object { Join-Path $_.FullName "$id.jsonl" } |
+                 Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($local) { Invoke-WithAutoLock { [void](Sync-AutoChat $id $local $true) } }
+        Remove-AutoFile 'wait' $id
+    }
+}
+
+function Install-AutoSync {
+    # The plugin: this tool, the hooks that run it, and prompt.cmd, which starts PowerShell before a message only when there is a warning.
+    foreach ($d in '.claude-plugin', 'hooks') { New-Item -ItemType Directory -Force -Path (Join-Path $AutoDir $d) | Out-Null }
+    foreach ($n in 'claude-chats-sync.ps1', 'claude-chats-sync.sh') {
+        $f = Join-Path $PSScriptRoot $n
+        if ($PSScriptRoot -ne $AutoDir -and (Test-Path -LiteralPath $f)) { Copy-Item -LiteralPath $f -Destination $AutoDir -Force }
+    }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'   # on every Windows, and quicker to start than PowerShell 7
+    $run = '"type":"command","command":"' + (ConvertTo-JsonText $ps) + '","args":["-NoProfile","-ExecutionPolicy","Bypass","-File","${CLAUDE_PLUGIN_ROOT}/claude-chats-sync.ps1","hook"'
+    $cmd = '"type":"command","command":"' + (ConvertTo-JsonText (Join-Path $env:SystemRoot 'System32\cmd.exe')) + '","args":["/d","/c","${CLAUDE_PLUGIN_ROOT}\\prompt.cmd"]'
+    $hooks = @"
+{
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "resume", "hooks": [ { $run], "timeout": 20 } ] },
+      { "matcher": "startup|resume", "hooks": [ { $run,"catch-up"], "async": true } ] }
+    ],
+    "UserPromptSubmit": [ { "hooks": [ { $cmd, "timeout": 20 } ] } ],
+    "Stop": [ { "hooks": [ { $run], "async": true, "timeout": 7200 } ] } ],
+    "SessionEnd": [ { "hooks": [ { $run], "timeout": 20 } ] } ]
+  }
+}
+"@
+    [IO.File]::WriteAllText((Join-Path $AutoDir 'hooks\hooks.json'), $hooks)
+    [IO.File]::WriteAllText((Join-Path $AutoDir 'prompt.cmd'), "@if not exist `"%~dp0..\..\chat-sync-auto\warn\*.txt`" exit /b 0`r`n@`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -ExecutionPolicy Bypass -File `"%~dp0claude-chats-sync.ps1`" hook`r`n")
+    # Last: Claude Code only sees a plugin when this file is there.
+    [IO.File]::WriteAllText((Join-Path $AutoDir '.claude-plugin\plugin.json'), ('{{ "name": "chat-sync-auto", "version": "{0}.0", "description": "Automatic sync of claude-chat-sync: sends shared chats to Drive after each reply. Turn it off with: claude-chats-sync auto off" }}' -f $ToolVersion))
+}
+
+function Update-AutoSync {
+    # After push or pull: automatic sync has its own copy of the tool, so bring that up to date too.
+    $v = Get-AutoVersion
+    if (-not $v -or $v -ge [version]$ToolVersion) { return }
+    Install-AutoSync
+    Write-Host "  Automatic sync now uses version $ToolVersion too." -ForegroundColor DarkGray
+}
+
+function Get-LastAutoSync {
+    # The newest line of the log that says something was sent, or ''.
+    $log = Join-Path $AutoState 'log.txt'
+    if (-not (Test-Path -LiteralPath $log)) { return '' }
+    return [string](@([IO.File]::ReadAllLines($log)) | Where-Object { $_ -match '  Sent to Drive: ' } | Select-Object -Last 1)
+}
+
+function Invoke-Auto {
+    $on = [bool](Get-AutoVersion)
+    if ($Mode -notin '', 'on', 'off', 'status') { throw "Unknown: auto $Mode. Use auto on, auto off or auto status." }
+    if ($Mode -in '', 'status') {
+        Write-Host ''
+        if ($on) {
+            Write-Host "  Automatic sync is ON on this computer (version $(Get-AutoVersion))." -ForegroundColor Green
+            $log = Join-Path $AutoState 'log.txt'
+            if (Test-Path -LiteralPath $log) {
+                Write-Host '  Last entries of its log:' -ForegroundColor DarkGray
+                [IO.File]::ReadAllLines($log) | Select-Object -Last 5 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+            } else { Write-Host '  It has not sent anything yet.' -ForegroundColor DarkGray }
+        } else {
+            Write-Host '  Automatic sync is OFF on this computer.'
+            Write-Host '  When it is on, every chat you share goes to Drive by itself after each reply. It never shares a new chat,' -ForegroundColor DarkGray
+            Write-Host '  never pulls, and tells you when you open a chat that has newer messages on Drive.' -ForegroundColor DarkGray
+        }
+        if ($Mode -eq 'status') { return }
+        Write-Host ''
+        $ans = Read-Answer ('  Turn it {0}? (y/N)' -f $(if ($on) { 'off' } else { 'on' }))
+        if ($ans -notmatch '^(y|yes)$') { return }
+        $Mode = if ($on) { 'off' } else { 'on' }
+    }
+    Write-Host ''
+    if ($Mode -eq 'on') {
+        $root = Resolve-DriveRoot
+        if ($DriveRoot) { Set-Content -LiteralPath $ConfigFile -Value $root }   # the hooks run without this option
+        Install-AutoSync
+        Write-Host '  Automatic sync is now ON on this computer.' -ForegroundColor Green
+        Write-Host '  It starts with the chats you open from now on: reload VS Code, or start claude again.'
+        Write-Host '  Turn it on once on your other computers too.'
+        return
+    }
+    if (Test-Path -LiteralPath $AutoDir) { Remove-Item -LiteralPath $AutoDir -Recurse -Force }
+    if (Test-Path -LiteralPath $AutoState) { Remove-Item -LiteralPath $AutoState -Recurse -Force }
+    Write-Host '  Automatic sync is now OFF on this computer. Push still works as before.'
+}
+
+# ---------- delete ----------
+
+function Get-ChatSize([System.IO.FileInfo]$File) {
+    # The chat and its folder (sub-agent chats, large tool outputs).
+    [long]$n = $File.Length
+    $sub = Join-Path $File.DirectoryName $File.BaseName
+    if (Test-Path -LiteralPath $sub -PathType Container) { $n += [long](Get-ChildItem -LiteralPath $sub -Recurse -File -Force | Measure-Object Length -Sum).Sum }
+    return $n
+}
+
+function Get-AllChats([string]$DriveChats) {
+    # Every chat on Drive and on this laptop, biggest first. A chat can be in more than one project: all its files count.
+    $byId = @{}
+    $places = @(Get-ChildItem -LiteralPath $DriveChats -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne '_sync-tool' } | ForEach-Object { , @('Drive', $_) })
+    $places += @(Get-ChildItem -LiteralPath $ClaudeProjects -Directory -ErrorAction SilentlyContinue | ForEach-Object { , @('Laptop', $_) })
+    foreach ($p in $places) {
+        foreach ($f in (Get-ChildItem -LiteralPath $p[1].FullName -Filter *.jsonl -File -ErrorAction SilentlyContinue)) {
+            $c = $byId[$f.BaseName]
+            if (-not $c) { $c = [pscustomobject]@{ Id = $f.BaseName; Drive = @(); Laptop = @(); DriveSize = [long]0; LaptopSize = [long]0; Title = ''; Project = ''; Time = $null }; $byId[$f.BaseName] = $c }
+            if ($p[0] -eq 'Drive') { $c.Drive += $f; $c.DriveSize += Get-ChatSize $f } else { $c.Laptop += $f; $c.LaptopSize += Get-ChatSize $f }
+        }
+    }
+    return @($byId.Values | Sort-Object { [Math]::Max($_.DriveSize, $_.LaptopSize) } -Descending)
+}
+
+function Add-ChatDetails($Row) {
+    # Name, project and last message: read only for the chats that are shown.
+    if ($Row.Title) { return }
+    $f = @($Row.Laptop + $Row.Drive | Sort-Object Length -Descending)[0]
+    $info = Get-ChatInfo $f.FullName
+    $Row.Title = $info.Title
+    $Row.Time = Get-ChatTime $f
+    if ($Row.Drive) { $Row.Project = (@($Row.Drive | ForEach-Object { $_.Directory.Name }) -join ', ') }
+    elseif ($info.Cwd) { $Row.Project = Get-PathLeaf $info.Cwd }
+    else { $Row.Project = $f.Directory.Name }
+}
+
+function Get-LostMessages($Row, [bool]$FromDrive, [bool]$FromLaptop) {
+    # What would be gone for good from Drive and this laptop, in words, or '' when a full copy stays.
+    $keep = @(); $gone = @()
+    if ($FromDrive) { $gone += $Row.Drive } else { $keep += $Row.Drive }
+    if ($FromLaptop) { $gone += $Row.Laptop } else { $keep += $Row.Laptop }
+    if (-not $keep) {
+        if (-not $FromLaptop) { return 'not on this laptop: this may be the only copy' }
+        if (-not $FromDrive) { return 'not on Drive: this may be the only copy' }
+        return 'no copy stays on Drive or this laptop'
+    }
+    foreach ($g in $gone) {
+        $covered = $false
+        foreach ($k in $keep) { if ((Get-SyncState $g.FullName $k.FullName) -in 'same', 'older') { $covered = $true; break } }
+        if (-not $covered) { return 'has messages that the copy you keep does not have' }
+    }
+    return ''
+}
+
+function Remove-ChatFiles([System.IO.FileInfo]$File, [bool]$Recycle) {
+    $sub = Join-Path $File.DirectoryName $File.BaseName
+    $hasSub = Test-Path -LiteralPath $sub -PathType Container
+    if ($Recycle) {
+        # First, whether another program has it open: Windows would show a window about that, and wait.
+        [IO.File]::Open($File.FullName, 'Open', 'ReadWrite', 'None').Dispose()
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($File.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin')
+        if ($hasSub) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($sub, 'OnlyErrorDialogs', 'SendToRecycleBin') }
+        return
+    }
+    Remove-Item -LiteralPath $File.FullName -Force
+    if ($hasSub) { Remove-Item -LiteralPath $sub -Recurse -Force }
+    if (-not (Get-ChildItem -LiteralPath $File.DirectoryName -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $File.DirectoryName -Force }
+}
+
+function Write-ChatTable([object[]]$Rows, [int]$From, [int]$To) {
+    for ($i = $From; $i -lt $To; $i++) {
+        $r = $Rows[$i]; Add-ChatDetails $r
+        $d = '-'; if ($r.Drive) { $d = Format-Size $r.DriveSize }
+        $l = '-'; if ($r.Laptop) { $l = Format-Size $r.LaptopSize }
+        $tag = $r.Id.Substring(0, [Math]::Min(8, $r.Id.Length)); if ($r.Id -eq $env:CLAUDE_CODE_SESSION_ID) { $tag += '  < this chat' }
+        Write-Host ('  {0,3}) {1,9}  {2,9}  {3:dd MMM HH:mm}  {4}  ' -f ($i + 1), $d, $l, $r.Time, $r.Title) -NoNewline
+        Write-Host ('({0})  {1}' -f $r.Project, $tag) -ForegroundColor DarkGray
+    }
+}
+
+function Invoke-Delete {
+    # Pick chats and delete them from Drive, from this laptop, or from both. Says so when the last copy would go.
+    $driveChats = Join-Path (Resolve-DriveRoot) 'claude-chats'
+    $rows = @(Get-AllChats $driveChats)
+    if ($rows.Count -eq 0) { Write-Host 'No chats on Drive or on this laptop.'; return }
+
+    if ($Chat) {
+        $picked = @()
+        foreach ($want in ($Chat -split '[,\s]+' | Where-Object { $_ })) {
+            $hits = @($rows | Where-Object { $_.Id -like "$want*" })
+            if ($hits.Count -eq 0) { throw "No chat has an id starting with '$want'." }
+            if ($hits.Count -gt 1) { throw "'$want' is the start of $($hits.Count) chat ids. Give more of the id." }
+            if ($picked -notcontains $hits[0]) { $picked += $hits[0] }
+        }
+    } else {
+        $onDrive = @($rows | Where-Object { $_.Drive }); $onLaptop = @($rows | Where-Object { $_.Laptop })
+        Write-Host ''
+        Write-Host '  Your chats, biggest first' -ForegroundColor Cyan
+        Write-Host ('  Google Drive: {0} chats, {1}     This laptop: {2} chats, {3}' -f $onDrive.Count, (Format-Size ($onDrive | Measure-Object DriveSize -Sum).Sum),
+            $onLaptop.Count, (Format-Size ($onLaptop | Measure-Object LaptopSize -Sum).Sum)) -ForegroundColor DarkGray
+        Write-Host ''
+        Write-Host '           Drive     Laptop  last message' -ForegroundColor DarkGray
+        $shown = 0
+        while ($true) {
+            $next = [Math]::Min($rows.Count, $shown + 20)
+            Write-ChatTable $rows $shown $next
+            $shown = $next
+            Write-Host ''
+            $more = ''; if ($shown -lt $rows.Count) { $more = ', m for more' }
+            $ans = Read-Answer "Numbers of the chats to DELETE (e.g. 1,3 or 2-4)$more, or press Enter to cancel"
+            if ($ans -ne 'm' -or -not $more) { break }
+        }
+        if (-not $ans) { Write-Host 'Nothing deleted.'; return }
+        $picked = @(ConvertFrom-Pick $ans $shown | ForEach-Object { $rows[$_ - 1] })
+    }
+
+    $where = $From
+    if (-not $where) {
+        if ($Yes) { throw 'Say where to delete from: -From drive, here or both.' }
+        Write-Host ''
+        Write-Host 'Delete from:   1) Google Drive   2) this laptop   3) both'
+        $where = @{ '1' = 'drive'; '2' = 'laptop'; '3' = 'both' }[(Read-Answer 'Number, or press Enter to cancel')]
+        if (-not $where) { Write-Host 'Nothing deleted.'; return }
+    }
+    if ($where -eq 'here') { $where = 'laptop' }
+    if ($where -notin 'drive', 'laptop', 'both') { throw "Unknown place '$where'. Use drive, here or both." }
+    $fromDrive = $where -ne 'laptop'; $fromLaptop = $where -ne 'drive'
+
+    Write-Host ''
+    $plan = @(); $risky = 0; [long]$total = 0
+    foreach ($r in $picked) {
+        Add-ChatDetails $r
+        $d = $fromDrive -and $r.Drive.Count -gt 0; $l = $fromLaptop -and $r.Laptop.Count -gt 0
+        $name = "$($r.Title)  ($($r.Project))"
+        if ($l) {
+            # Claude Code would write an open chat's file again, with only the new part in it.
+            $mins = ((Get-Date) - ($r.Laptop | Sort-Object LastWriteTime -Descending)[0].LastWriteTime).TotalMinutes
+            if ($r.Id -eq $env:CLAUDE_CODE_SESSION_ID -or $mins -lt 10) {
+                Write-Host "  Skipped: $name - it looks open in Claude Code. Close it, wait 10 minutes, and try again." -ForegroundColor Yellow
+                continue
+            }
+        }
+        if (-not $d -and -not $l) { Write-Host "  Skipped: $name - it isn't there." -ForegroundColor Yellow; continue }
+        $size = [long]0; $places = @()
+        if ($d) { $size += $r.DriveSize; $places += 'Google Drive' }
+        if ($l) { $size += $r.LaptopSize; $places += 'this laptop' }
+        $lost = Get-LostMessages $r $d $l
+        $line = '  {0}: {1,9} from {2}' -f $name, (Format-Size $size), ($places -join ' and ')
+        if ($lost) { $risky++; Write-Host $line -ForegroundColor Red; Write-Host "      CAREFUL: $lost" -ForegroundColor Red }
+        else { Write-Host $line }
+        $plan += [pscustomobject]@{ Row = $r; Drive = $d; Laptop = $l; Lost = $lost }
+        $total += $size
+    }
+    if (-not $plan) { Write-Host ''; Write-Host 'Nothing deleted.'; return }
+
+    Write-Host ''
+    if ($Yes) {
+        if ($risky) { Write-Host "Nothing deleted: $risky of these would lose messages. To do that, run delete yourself and confirm it there." -ForegroundColor Yellow; return }
+    } elseif ($risky) {
+        $ans = Read-Answer "Messages would be lost (see CAREFUL). To delete anyway, type DELETE ($(Format-Size $total))"
+        if ($ans -cne 'DELETE') { Write-Host 'Nothing deleted.'; return }
+    } else {
+        $ans = Read-Answer "Delete $($plan.Count) chat(s), $(Format-Size $total)? (y/N)"
+        if ($ans -notmatch '^(y|yes)$') { Write-Host 'Nothing deleted.'; return }
+    }
+
+    Write-Host ''
+    foreach ($p in $plan) {
+        if ($p.Drive) { $p.Row.Drive | ForEach-Object { Remove-ChatFiles $_ $false } }
+        if ($p.Laptop) {
+            $p.Row.Laptop | ForEach-Object { Remove-ChatFiles $_ $true }
+            # Still on Drive: remember, or the next pull brings it straight back.
+            if (-not $p.Drive -and $p.Row.Drive -and (Get-DeletedHere) -notcontains $p.Row.Id) { Add-Content -LiteralPath $DeletedFile -Value $p.Row.Id }
+        }
+        Write-Host "  Deleted: $($p.Row.Title)" -ForegroundColor Green
+    }
+    Write-Host ''
+    if ($plan | Where-Object { $_.Drive }) {
+        Write-Host "  Google Drive keeps deleted files in its Trash for 30 days, and they use your storage until then."
+        Write-Host '  To free the space now, or to get a chat back: https://drive.google.com/drive/trash'
+        Write-Host '  Your other computers keep their own copies of these chats.'
+    }
+    if ($plan | Where-Object { $_.Laptop }) { Write-Host "  This laptop's copies are in the Recycle Bin: empty it to free the space." }
+}
+
+function Get-DeletedHere {
+    # Ids of chats deleted from this laptop but kept on Drive: pull leaves them there.
+    if (Test-Path -LiteralPath $DeletedFile) { return @(Get-Content -LiteralPath $DeletedFile | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+}
+
 # ---------- main ----------
 
-if (-not $Action) { $Action = ([string](Read-Host 'Type push (send chats to Drive) or pull (get chats from Drive)')).Trim() }
-if ($Action -in 'push', 'pull') { Write-Host "claude-chat-sync $ToolVersion" -ForegroundColor DarkGray }   # status shows it in its heading
+if (-not $Action) { $Action = Read-Answer 'Type push (send chats to Drive) or pull (get chats from Drive)' }
+if ($Action -eq 'hook') { Invoke-Hook; exit 0 }   # called by Claude Code, see "automatic sync"
+if ($Action -in 'push', 'pull', 'auto', 'delete') { Write-Host "claude-chat-sync $ToolVersion" -ForegroundColor DarkGray }   # status shows it in its heading
 switch ($Action.ToLower()) {
     'push'   { Invoke-Push }
     'pull'   { Invoke-Pull }
     'status' { Invoke-Status }
-    default  { throw "Unknown action '$Action'. Use push, pull or status." }
+    'auto'   { Invoke-Auto }
+    'delete' { Invoke-Delete }
+    default  { throw "Unknown action '$Action'. Use push, pull, status, auto or delete." }
 }
+if ($Action -in 'push', 'pull') { Update-AutoSync }

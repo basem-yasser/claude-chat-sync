@@ -27,7 +27,7 @@ WINDOWS
 -------
 Open  G:\My Drive\claude-chat-sync  on either computer.
 Tip: right-click "Push chats to Drive.cmd" > Show more options > Send to > Desktop (create shortcut).
-     Do the same for "Pull chats from Drive.cmd" and "Check chats.cmd".
+     Do the same for the other  .cmd  files you use.
 
 When you finish working on a computer:
   1. Double-click  "Push chats to Drive.cmd"
@@ -84,6 +84,32 @@ CHECK WHAT IS UP TO DATE
 
 It lists every shared chat by name, and says if it is up to date, newer here (push it),
 newer on Drive (pull it), or continued on both computers. It changes nothing.
+
+
+AUTOMATIC SYNC (optional)
+-------------------------
+  Windows:      double-click  "Automatic sync.cmd"  and answer  y
+  Mac / Linux:  bash claude-chats-sync.sh auto on
+
+Do it once on each computer, then reload VS Code (or start claude again).
+Every chat you share now goes to your Drive by itself after each reply. A big chat waits
+until you pause for a few minutes. Closing a chat sends it right away.
+You still share new chats with Push, and you still Pull on the other computer.
+If you open a chat that has newer messages on Drive, your first message is held back once
+and you are told to Pull.
+To turn it off, do the same again (Mac / Linux:  auto off).
+
+
+DELETE CHATS TO FREE UP SPACE
+-----------------------------
+  Windows:      double-click  "Delete chats.cmd"
+  Mac / Linux:  bash claude-chats-sync.sh delete
+
+It lists all your chats, biggest first. Type the numbers of the ones to delete, then choose
+Google Drive, this computer or both. It asks before it deletes anything, and says CAREFUL
+if that was the last copy.
+Files deleted from Drive stay in its Trash for 30 days and use your storage until then.
+To free the space now, empty it:  https://drive.google.com/drive/trash
 
 
 ASK CLAUDE CODE TO DO IT (optional)

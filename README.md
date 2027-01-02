@@ -29,8 +29,10 @@ Claude Code keeps every chat on the computer where it happened, in `~/.claude/pr
 - 🔀 **Mix systems freely.** Windows, macOS and Linux share the same Drive folder, so a chat started on one can carry on on another.
 - 🔄 **Keeps chats current.** Continue a shared chat, and the next push updates it.
 - 🛡️ **Never overwrites newer work.** The newer copy of a chat always wins.
+- ⚡ **Automatic, if you like.** Turn it on once, and every shared chat goes to your Drive by itself after each reply.
 - 👀 **See everything at a glance.** `status` shows every chat by name and whether it's up to date.
 - 💬 **Or just ask Claude.** With the included skill, say *"push this chat"* in any Claude Code session.
+- 🧹 **Free up space.** Pick the big old chats and delete them from your Drive, this computer or both.
 - ☁️ **Any synced folder.** Google Drive by default; Dropbox, OneDrive or Nextcloud with one option.
 
 ## How it works
@@ -91,6 +93,33 @@ Start a new Claude Code session, and the skill is there.
 | ○ | Only on Drive | Pull, if you want it on this computer |
 | + | Not shared yet | Push and pick it, or ask Claude to push it |
 
+## Automatic sync
+
+Tired of remembering to push? Turn on automatic sync, once on each computer: double-click **`Automatic sync.cmd`** and answer **y**, or run `bash claude-chats-sync.sh auto on`. Then reload VS Code, or start `claude` again. From then on, Claude Code sends your **shared** chats to your Drive by itself:
+
+| When | What happens |
+|---|---|
+| Claude finishes a reply | The chat is sent, in the background |
+| The chat is big (10 MB or more) | It is sent when you pause: 1 minute for every 10 MB, 15 minutes at most. Your Drive uploads the whole file each time, so this saves a lot of uploading |
+| You close the chat | It is sent right away, even if you close VS Code. If the computer goes off too soon, it is sent the next time you start Claude Code |
+| You open a chat that has newer messages on Drive | Your first message is held back once, and you're told to pull. To go on without them, send it again |
+
+It only ever does that. It doesn't share new chats, it doesn't pull, and it never replaces a copy on Drive that has messages this computer doesn't. So on the other computer you still **pull** before you carry on with a chat.
+
+`auto status` shows what it sent last, and `auto off` (or `Automatic sync.cmd` again) turns it off. It lives in one folder, `~/.claude/skills/chat-sync-auto`, which Claude Code loads as a plugin; your settings aren't changed.
+
+> [!TIP]
+> Claude Code deletes chats from your computer 30 days after you last used them. To keep them longer, add `"cleanupPeriodDays": 365` to `~/.claude/settings.json`. Chats on your Drive are not affected.
+
+## Delete chats to free up space
+
+Long chats can grow to 100 MB and more. Double-click **`Delete chats.cmd`**, or run `bash claude-chats-sync.sh delete`, to see all your chats, biggest first, with their size on Drive and on this computer. Type the numbers of the ones to delete, and choose where: **Google Drive**, **this computer** or **both**. It shows what will go, and asks before it deletes anything.
+
+- If messages would be lost because no other full copy is left, it says **CAREFUL**, and you have to type `DELETE`.
+- **From Drive:** Google Drive keeps the files in its [Trash](https://drive.google.com/drive/trash) for 30 days. You can get them back from there, but they use your storage until you empty it. Your other computers keep their copies.
+- **From this computer:** on Windows the files go to the Recycle Bin; on Linux and macOS they are gone for good. If the chat is still on Drive, Pull leaves it there.
+- A chat that looks open in Claude Code is skipped. Close it and wait 10 minutes.
+
 ## Quick start: Windows
 
 **You need:** Windows 10 or 11, Claude Code, and **[Google Drive for desktop](https://www.google.com/drive/download/)** signed in to the same Google account on both computers. During Drive's setup, skip the step that offers to sync folders from your computer: this tool doesn't need any.
@@ -137,6 +166,8 @@ Then run `claude --resume` in the project folder, or reload VS Code, to see the 
 | Share another chat | Push, type **y**, then pick the project and the chat |
 | Get the latest on the other computer | Pull there. Every shared project comes along; new ones ask where to go |
 | See what's up to date | Status (`Check chats.cmd`), or ask Claude *"is this chat synced?"* |
+| Never think about pushing again | Turn on [automatic sync](#automatic-sync) |
+| Free up space | [Delete chats](#delete-chats-to-free-up-space) |
 | Send the chat you're in | Ask Claude *"push this chat"*, with the [skill](#just-ask-claude) installed |
 
 > [!IMPORTANT]
@@ -152,7 +183,7 @@ Then run `claude --resume` in the project folder, or reload VS Code, to see the 
 | Newer on Drive | Skipped; you're told to pull first | Updated |
 | Continued on both computers | You're asked. Yes: the Drive copy is backed up to `~/.claude/chat-sync-backups`, then replaced by this computer's copy. No: skipped | You're asked. Yes: this computer's copy is backed up to `~/.claude/chat-sync-backups`, then replaced by the Drive copy. No: kept as it is |
 
-A chat file only ever grows. So the tool compares what's inside the two copies: if one is the start of the other, the longer one is newer; if neither is, the chat was continued on both computers.
+A chat file only ever grows. So the tool finds where the two copies stop being the same, and looks at what comes after: if only one has more messages, that one is newer; if both do, the chat was continued on both computers. Claude Code also writes notes of its own in a chat, like costs, even when you just open it. Those alone don't count.
 
 ## Command line
 
@@ -167,6 +198,8 @@ The double-click files and the menus run the same scripts, which you can also ca
 .\claude-chats-sync.ps1 status                              # where every chat stands
 .\claude-chats-sync.ps1 push -Chat 6082360f                 # just this chat, no questions
 .\claude-chats-sync.ps1 push -All                           # every shared chat, no questions
+.\claude-chats-sync.ps1 auto on                             # automatic sync: on, off or status
+.\claude-chats-sync.ps1 delete                              # pick chats to delete
 ```
 
 ```bash
@@ -178,13 +211,19 @@ bash claude-chats-sync.sh push --drive ~/Dropbox
 bash claude-chats-sync.sh status
 bash claude-chats-sync.sh push --chat 6082360f
 bash claude-chats-sync.sh push --all
+bash claude-chats-sync.sh auto on
+bash claude-chats-sync.sh delete
 ```
 
 | Windows | Linux / macOS | What it does |
 |---|---|---|
 | `push` / `pull` | `push` / `pull` | Send chats to Drive, or bring them from Drive. Asked for if left out. |
 | `status` | `status` | Show every shared chat and whether it's up to date, plus this project's chats not shared yet. Changes nothing. |
-| `-Chat` | `--chat` | Push only: just one chat, with no questions. Give its id or the start of it (status shows the first 8 characters), or `current` for the Claude Code session the command runs in. |
+| `auto on` / `off` / `status` | the same | Turn [automatic sync](#automatic-sync) on or off, or show what it sent last. Without a word after it, it shows the state and asks. |
+| `delete` | `delete` | Pick [chats to delete](#delete-chats-to-free-up-space), biggest first. To skip the menus, give `-Chat` (ids, separated by commas) and `-From`. |
+| `-From` | `--from` | Delete only: `drive`, `here` or `both`. |
+| `-Yes` | `--yes` | Delete only: don't ask. If messages would be lost, nothing is deleted. |
+| `-Chat` | `--chat` | Push: just one chat, with no questions. Give its id or the start of it (status shows the first 8 characters), or `current` for the Claude Code session the command runs in. |
 | `-All` | `--all` | Push only: update every shared chat, with no questions. |
 | `-UseLaptop` | `--use-laptop` | Push only: when a chat was continued on both computers, replace the Drive copy without asking. The Drive copy is still backed up first. |
 | `-Project` | `--project` | Work on this project's chats only. If left out, the current folder is used when Claude Code has chats for it; otherwise push updates all your shared chats and pull brings every shared project. |
@@ -204,6 +243,8 @@ On Windows, if PowerShell says running scripts is disabled, use the `.cmd` files
 | Which Drive folder to use | `~/.claude/chat-sync-drive.txt` |
 | Projects Pull never asks about (you answered **n**) | `~/.claude/chat-sync-skip.txt`, one name per line; delete a line to be asked again |
 | The Claude Code skill | `~/.claude/skills/chat-sync/SKILL.md` once installed. Each push also keeps a copy in `My Drive/claude-chats/_sync-tool/skill/` |
+| Automatic sync | `~/.claude/skills/chat-sync-auto/`; its log is `~/.claude/chat-sync-auto/log.txt`. Turning it off deletes both folders |
+| Chats you deleted here but kept on Drive | `~/.claude/chat-sync-deleted.txt`, one id per line; delete a line to let Pull bring that chat back |
 | Backups of a copy that wasn't kept | `~/.claude/chat-sync-backups/<date>/` |
 
 Projects are matched by **folder name**, so `C:\code\my-app` on Windows and `~/work/my-app` on Linux share their chats. The other side of that: two different projects with the same folder name would share too.
@@ -214,9 +255,10 @@ If you set `CLAUDE_CONFIG_DIR` to move Claude Code's folder, the tool follows it
 
 - **Chats hold everything from a session:** your messages, Claude's replies, the contents of files it read, command output, and sometimes passwords or API keys. The tool puts them only in **your own** Drive, as private files.
 - **Never commit chat files to a git repository** or share your `claude-chats` folder. This repo's `.gitignore` blocks `*.jsonl` as a safety net.
-- The tool **only copies files**. It never deletes a chat and never touches your Claude login or settings.
+- The tool copies chats, and deletes one only when you pick it in Delete and confirm. It never touches your Claude login or settings.
+- Automatic sync is off until you turn it on. It sends only chats you already share, and only to the same Drive folder.
 - Two small scripts with no dependencies. Read them before you run them: [`claude-chats-sync.ps1`](claude-chats-sync.ps1) for Windows, [`claude-chats-sync.sh`](claude-chats-sync.sh) for Linux and macOS.
-- The skill is one text file of instructions, [`skill/chat-sync/SKILL.md`](skill/chat-sync/SKILL.md). It tells Claude to use only the tool's `status` and `push`, to ask you before replacing a copy on Drive, and never to put chats anywhere but your Drive.
+- The skill is one text file of instructions, [`skill/chat-sync/SKILL.md`](skill/chat-sync/SKILL.md). It tells Claude to go through this tool only, to ask you before it replaces or deletes a chat, and never to put chats anywhere but your Drive.
 
 ## Troubleshooting
 
@@ -267,11 +309,24 @@ Windows marks files downloaded from the internet. If you see "Windows protected 
 They're plain files. Delete them from `~/.claude/projects/<that project's folder>`.
 </details>
 
+<details>
+<summary><b>Automatic sync is on, but a chat isn't sent</b></summary>
+
+Run `auto status` to see what it did last. It only sends chats you already share, so push a new chat once first. It starts with the chats you open after turning it on: reload VS Code, or start `claude` again. And it doesn't send a chat that has newer messages on Drive: pull first.
+</details>
+
+<details>
+<summary><b>I deleted chats from Drive, but my storage is still full</b></summary>
+
+They're in Google Drive's [Trash](https://drive.google.com/drive/trash), which counts towards your storage for 30 days. Empty it to free the space now.
+</details>
+
 ## Limits
 
 - It copies whole chats; it doesn't merge two copies that were continued separately. It asks which one to keep, and backs up the other.
 - It moves the conversation, not your setup: skills, plugins and settings stay on each computer.
 - Tested on Windows 11 and Ubuntu, including chats going between the two. The macOS path uses the same script and only standard tools, but hasn't been tried on a real Mac yet: reports are welcome.
+- Automatic sync and Delete are new in 1.8. Both scripts were tested on Windows, with Claude Code 2.1.358 (the bash one through Git Bash), but not yet on a Linux or Mac computer.
 
 ## Disclaimer
 
